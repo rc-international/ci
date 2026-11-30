@@ -51,11 +51,13 @@ jobs:
   approve:
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
-    # One run per PR at a time, so an older run cannot arm after a newer one
-    # disarmed. A queued older run is dropped; the newest head wins.
+    # One run per PR at a time, never cancelled mid-run: a running job always
+    # finishes (and disarms if needed) before the next starts, so a stale run
+    # cannot disarm a newer arm. GitHub drops older PENDING runs only, which
+    # have touched nothing.
     concurrency:
       group: dependabot-approve-${{ github.repository }}-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     env:
       REPO: ${{ github.repository }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -171,11 +173,12 @@ jobs:
           METHOD: ${{ steps.decide.outputs.method }}
         run: gh pr merge "$PR_NUMBER" --repo "$REPO" --auto "$METHOD" --match-head-commit "$HEAD_SHA"
 
-      # Runs when the decision was "no", AND when any step failed, so a later
+      # Runs when the decision was "no", or a step failed, or the run was
+      # cancelled by hand, so a later
       # push never inherits an arm from an earlier run. The read-back makes a
       # failed disarm fail the job instead of passing silently.
       - name: Disarm auto-merge
-        if: (failure() || steps.decide.outputs.arm != 'true') && steps.app-token.outputs.token != ''
+        if: (failure() || cancelled() || steps.decide.outputs.arm != 'true') && steps.app-token.outputs.token != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
