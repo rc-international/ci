@@ -16,7 +16,7 @@ All of these are `on: workflow_call`. Inputs and secrets below are read from the
 | `.github/workflows/dependabot-approve.yml` | Posts an APPROVE review as `valors-release-bot` on dependabot PRs. The caller must use `pull_request_target`. | none | `RELEASE_APP_ID`, `RELEASE_APP_PRIVATE_KEY` (required) |
 | `.github/workflows/python-ci.yml` | `ruff`, `black --check` and `mypy` (lint job), then `pytest` with coverage (test job). Needs a `dev` extra in the caller's `pyproject.toml`. | `python-version` (`"3.12"`), `src-dir` (`src`), `test-dir` (`tests`), `run-mypy` (`true`), `extra-deps` (`""`) | none |
 | `.github/workflows/secret-scan.yml` | Runs a pinned, checksum-verified `gitleaks` binary on the new commits. Handles `pull_request`, `push` and `merge_group`. Honours a repo-root `.gitleaks.toml` and `.gitleaksignore`. | `runs_on` (`ubuntu-latest`) | none |
-| `.github/workflows/deploy-tailscale.yml` | Joins the tailnet, then runs the caller's `remote_script` on each host over Tailscale SSH. Fails if any host fails. | `hosts` (required, JSON array of `{name, ssh_host, ssh_user, ssh_port}`), `remote_script` (required), `force` (`false`), `max_parallel` (`1`), `runs_on` (`ubuntu-latest`) | `TS_AUTHKEY` (required) |
+| `.github/workflows/deploy-tailscale.yml` | Joins the tailnet, then runs the caller's `remote_script` on each host over Tailscale SSH. Fails if any host fails. | `hosts` (required, JSON array of `{name, ssh_host, ssh_user, ssh_port}`; `ssh_host` and `ssh_user` are required, `ssh_port` defaults to 22), `remote_script` (required), `force` (`false`), `max_parallel` (`1`), `runs_on` (`ubuntu-latest`) | `TS_AUTHKEY` (required) |
 | `.github/workflows/promote-agent-staging.yml` | On a release, stages an agent on the staging AgentOS host. Fetches `deploy-agent.sh` from `valors-vps` with a narrow GitHub App token. | `agent_dir`, `agent_id`, `target_host` (all required), `source_path` (`.`), `valors_vps_ref` (`main`), `runs_on` (`ubuntu-latest`) | `TS_AUTHKEY`, `PROMOTER_APP_ID`, `PROMOTER_APP_PRIVATE_KEY` (all required) |
 
 ### Caller examples
@@ -26,7 +26,7 @@ Copy-ready callers live in `templates/`:
 - `templates/secret-scan-caller.yml`: the `secret-scan.yml` caller, with an onboarding checklist. Make `scan / secret-scan` a required check.
 - `templates/promote-agent-caller.yml`: the `promote-agent-staging.yml` caller, with an onboarding checklist.
 
-The other workflows have no template here. Minimal callers:
+The other workflows have no template here. Minimal callers (the `python-ci` and `deploy-tailscale` snippets show only the `jobs:` block: add your own `on:` trigger):
 
 ```yaml
 # code-review: the check name is "review / code-review"
@@ -78,7 +78,7 @@ jobs:
 | Workflow | Purpose |
 |---|---|
 | `.github/workflows/self-code-review.yml` | Runs the local `code-review.yml` and `dependabot-approve.yml` on this repo's own PRs. Also approves the wilco sync PR on a trusted `approved <sha>` comment. |
-| `.github/workflows/org-outcomes-tests.yml` | On PRs that touch `outcomes/`, `scripts/` or the review workflow, runs the registry and workflow-wiring tests. |
+| `.github/workflows/org-outcomes-tests.yml` | On PRs that touch `outcomes/`, `scripts/ci-review.ts`, `scripts/lib/`, `package.json`, `bun.lock` or the review, outcome-test and sync-check workflows, runs the registry and workflow-wiring tests. |
 | `.github/workflows/wilco-sync-check.yml` | Compares the review scripts here with `rc-international/wilco` main. Runs on PRs that touch the scripts, weekly (Monday 06:17 UTC) and on demand. Not a required check. |
 
 None of the workflows here triggers on a push to `main`, so merging a README change deploys nothing.
