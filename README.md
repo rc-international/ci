@@ -124,7 +124,7 @@ bun test ./.github/scripts/check-wilco-sync.test.ts ./.github/scripts/approve-bo
 bun test eval
 ```
 
-`.github/scripts/secret-scan.test.ts` needs a `gitleaks` binary (version 8.30.1, as pinned in `secret-scan.yml`). Set `GITLEAKS_BIN=/path/to/gitleaks` or put it on `PATH`. `scripts/ci-review.test.ts` needs `mdast-util-from-markdown`, which no manifest here declares, so it does not load from a plain checkout.
+`.github/scripts/secret-scan.test.ts` needs a `gitleaks` binary (version 8.30.1, as pinned in `secret-scan.yml`). Set `GITLEAKS_BIN=/path/to/gitleaks` or put it on `PATH`. `scripts/ci-review.test.ts` does not load from a plain checkout: `scripts/ci-review.ts` imports `mdast-util-from-markdown` and `mdast-util-to-string` (lines 30-31), and `package.json` declares only `yaml`. `bun test scripts/ci-review.test.ts` fails with `Cannot find package 'mdast-util-from-markdown'`.
 
 ### Eval harness
 
