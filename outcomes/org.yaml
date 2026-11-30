@@ -280,3 +280,18 @@ outcomes:
       description: "Daily: specs passed / total from the header of the nightly sweep report (third-umpire-v2 last-sweep.md, published to /home/shared/umpire/last-sweep.md on zeus); night D = the report generated on UTC day D+1, and BLOCKED counts as not passed. Issues: GitHub issues labelled tu-bug across rc-international, created on D and open at read time. A stale report is unmeasured, never a value. Gap: the open count has no history, so a late or repeated run reads the open count of that moment"
     owner_repos: [third-umpire-v2, menu-expert, communications-expert, forecasting-expert, website-expert, how-to-expert, valors-mobile]
     window_days: 30
+
+  # o23_daily_email_campaign: proposed by gordon on 2026-11-25 from the companion Business Outcomes tab.
+  - id: o23_daily_email_campaign
+    week: 1
+    statement: I want to easily be able to make a email campaign every day
+    target: 1 per day
+    target_source: estimate
+    type: human_reported
+    measure:
+      adapter: smartlead campaign once a day
+      description: 1 campaign of 100+ businesses per day
+    owner_repos:
+      - valors-admin
+      - ArticleMaker
+    window_days: 30
