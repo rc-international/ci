@@ -12,6 +12,26 @@
 # Triggered via `pull_request_target` in the caller (not `pull_request`) so
 # org Actions secrets are available to the workflow. Safe because we do NOT
 # checkout PR HEAD; we only call the GitHub API to post an APPROVE.
+#
+# Then enables auto-merge, so approved Dependabot PRs stop piling up unmerged
+# (carticles had 6 approved, green, unmerged bumps; the oldest 40 days old).
+# GitHub merges only after every required check passes on the pinned head.
+# Auto-merge is ARMED only when ALL of these hold; every other outcome, and any
+# step failure, DISARMS it (a later push must never inherit an earlier arm):
+#   1. every PR commit is authored by dependabot[bot], committed by web-flow,
+#      with a valid signature (a human push must not ride the bot approval);
+#      the APPROVE review is also posted only then, pinned to the head SHA;
+#   2. the update is semver patch or minor (majors break APIs);
+#   3. OPT-IN: the base branch has `.github/dependabot-automerge-checks`, one
+#      required TEST check name per line, and branch protection or a ruleset
+#      requires every listed check. Every merge must go through tests; the
+#      review checks skip Dependabot PRs, so they cannot be listed. Add the
+#      file only after confirming those checks really run on Dependabot PRs
+#      (no `paths:` filter, no job `if:` that skips them);
+#   4. the repo has "Allow auto-merge" on.
+# Residual risk: a user with write access can create a commit through the API
+# with author dependabot[bot]; GitHub signs it as web-flow, so check 1 passes.
+# A merge made with the app token triggers push-to-main workflows (deploys).
 
 name: Dependabot Auto-Approve
 
@@ -31,6 +51,16 @@ jobs:
   approve:
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
+    # One run per PR at a time, so an older run cannot arm after a newer one
+    # disarmed. A queued older run is dropped; the newest head wins.
+    concurrency:
+      group: dependabot-approve-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE: ${{ github.event.pull_request.base.ref }}
     steps:
       - name: Generate app token
         id: app-token
@@ -40,15 +70,120 @@ jobs:
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
 
-      - name: Post APPROVE review
+      - name: Verify every commit is Dependabot's
+        id: authors
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          foreign=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/commits" --jq '.[]
+            | select(.author.login != "dependabot[bot]" or .committer.login != "web-flow"
+                     or .commit.verification.reason != "valid") | .sha[0:7]')
+          if [ -n "$foreign" ]; then
+            echo "::warning::PR #${PR_NUMBER} has commits that are not Dependabot's (${foreign//$'\n'/ }). No bot approval, no auto-merge; a human reviews and merges."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Post APPROVE review
+        if: steps.authors.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
           # Use the same JSON-via-stdin pattern as scripts/ci-review.ts so
           # behaviour is identical to the existing valors-release-bot APPROVE
-          # path (proven working on hundreds of clean human PRs).
-          jq -n '{event: "APPROVE", body: "Dependabot version bump auto-approved. LLM review skipped per code-review.yml — version-string + lockfile diffs add no signal beyond GitHub'\''s advisory DB."}' \
+          # path (proven working on hundreds of clean human PRs). commit_id
+          # pins the approval to the head the author check just read.
+          jq -n --arg sha "$HEAD_SHA" '{event: "APPROVE", commit_id: $sha, body: "Dependabot version bump auto-approved. LLM review skipped per code-review.yml — version-string + lockfile diffs add no signal beyond GitHub'\''s advisory DB."}' \
             | gh api "repos/${REPO}/pulls/${PR_NUMBER}/reviews" --method POST --input -
+
+      - name: Fetch Dependabot metadata
+        id: meta
+        if: steps.authors.outputs.ok == 'true'
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+
+      - name: Decide auto-merge
+        id: decide
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          AUTHORS_OK: ${{ steps.authors.outputs.ok }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          DEPS: ${{ steps.meta.outputs.dependency-names }}
+        run: |
+          set -euo pipefail
+          off() { echo "::notice::No auto-merge for PR #${PR_NUMBER}: $1"; echo "arm=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          [ "$AUTHORS_OK" = "true" ] || off "commits are not all Dependabot's"
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch|version-update:semver-minor) ;;
+            *) off "${DEPS} is update-type '${UPDATE_TYPE:-unknown}'; majors and unknowns need a human" ;;
+          esac
+
+          # 3. Opt-in list of test checks, read from the BASE branch (the PR
+          # cannot add or edit it for itself).
+          if ! listed=$(gh api "repos/${REPO}/contents/.github/dependabot-automerge-checks?ref=${BASE}" \
+                --jq '.content' 2>/tmp/optin.err | base64 -d | sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF' | sort -u); then
+            grep -q 'HTTP 404' /tmp/optin.err && off "no .github/dependabot-automerge-checks on ${BASE} (repo not opted in)"
+            echo "::error::Cannot read .github/dependabot-automerge-checks: $(cat /tmp/optin.err)"; exit 1
+          fi
+          [ -n "$listed" ] || off ".github/dependabot-automerge-checks lists no checks"
+          if printf '%s\n' "$listed" | grep -qxE 'review / code-review|CodeRabbit'; then
+            echo "::error::.github/dependabot-automerge-checks lists a review check; those skip Dependabot PRs and prove nothing."; exit 1
+          fi
+
+          # Required checks from classic protection AND rulesets. A protected
+          # branch whose protection details are hidden must not read as "no
+          # checks": jq errors and we refuse.
+          classic=$(gh api "repos/${REPO}/branches/${BASE}" --jq '
+            if .protected and (.protection.required_status_checks | not)
+            then error("protection details not visible")
+            else (.protection.required_status_checks.contexts // [])[] end')
+          ruleset=$(gh api "repos/${REPO}/rules/branches/${BASE}" --jq '.[]
+            | select(.type == "required_status_checks") | .parameters.required_status_checks[].context')
+          required=$(printf '%s\n%s\n' "$classic" "$ruleset" | awk 'NF' | sort -u)
+          # Set difference listed - required; awk needs no sorted input (comm
+          # misordered "Unit & Integration Tests" under the locale sort).
+          missing=$(awk 'NR == FNR { req[$0]; next } !($0 in req)' \
+            <(printf '%s\n' "$required") <(printf '%s\n' "$listed"))
+          [ -z "$missing" ] || off "listed test checks are not required on ${BASE}: ${missing//$'\n'/, }"
+
+          settings=$(gh api "repos/${REPO}" --jq '"\(.allow_auto_merge) \(.allow_rebase_merge) \(.allow_merge_commit)"')
+          read -r auto rebase mergecommit <<< "$settings"
+          case "$auto" in
+            true) ;;
+            false) off "Allow auto-merge is off in ${REPO}" ;;
+            *) echo "::error::Cannot read allow_auto_merge (got '${auto}')."; exit 1 ;;
+          esac
+          if [ "$rebase" = "true" ]; then method=--rebase
+          elif [ "$mergecommit" = "true" ]; then method=--merge
+          else echo "::error::${REPO} allows neither rebase nor merge commits."; exit 1
+          fi
+          { echo "arm=true"; echo "method=${method}"; } >> "$GITHUB_OUTPUT"
+          echo "Arming ${method#--} auto-merge for ${DEPS} (${UPDATE_TYPE}); gated by: ${listed//$'\n'/, }"
+
+      - name: Arm auto-merge
+        if: steps.decide.outputs.arm == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          METHOD: ${{ steps.decide.outputs.method }}
+        run: gh pr merge "$PR_NUMBER" --repo "$REPO" --auto "$METHOD" --match-head-commit "$HEAD_SHA"
+
+      # Runs when the decision was "no", AND when any step failed, so a later
+      # push never inherits an arm from an earlier run. The read-back makes a
+      # failed disarm fail the job instead of passing silently.
+      - name: Disarm auto-merge
+        if: (failure() || steps.decide.outputs.arm != 'true') && steps.app-token.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          armed=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          if [ "$armed" = "true" ]; then
+            gh pr merge "$PR_NUMBER" --repo "$REPO" --disable-auto
+            armed=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json autoMergeRequest --jq '.autoMergeRequest != null')
+            if [ "$armed" != "false" ]; then echo "::error::Auto-merge is still armed on PR #${PR_NUMBER}."; exit 1; fi
+            echo "::warning::Disarmed auto-merge on PR #${PR_NUMBER}."
+          fi
