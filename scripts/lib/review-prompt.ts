@@ -450,3 +450,55 @@ export function buildReviewPrompt(yamlPath?: string, writingStandardPaths?: stri
 
   return lines.join('\n')
 }
+
+/**
+ * JSON Schema of one review's structured output ({ findings: [...] }, review_findings field set).
+ * Used by the pre-push gate (codex --output-schema; folded into its cache key, so a change busts
+ * the cache) and by the shadow critic (claude --json-schema), so both emit the same fields.
+ */
+export const REVIEW_FINDINGS_JSON_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['findings'],
+  properties: {
+    findings: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        // Strict structured output needs every property listed; the model emits ""
+        // for a field it can't fill, and the shadow verdict treats "" as missing.
+        required: [
+          'file',
+          'severity',
+          'category',
+          'description',
+          'suggested_fix',
+          'line_range',
+          'rule_id',
+          'evidence',
+          'failure_scenario',
+          'likelihood',
+          'impact',
+        ],
+        properties: {
+          file: { type: 'string' },
+          severity: {
+            type: 'string',
+            enum: ['critical', 'high', 'medium', 'low', 'needs-verification'],
+          },
+          category: { type: 'string' },
+          description: { type: 'string' },
+          suggested_fix: { type: 'string' },
+          line_range: { type: 'string' },
+          rule_id: { type: 'string' },
+          evidence: { type: 'string' },
+          failure_scenario: { type: 'string' },
+          // Range 1-10 is enforced in parseTriageScore.
+          likelihood: { type: 'integer' },
+          impact: { type: 'integer' },
+        },
+      },
+    },
+  },
+}
