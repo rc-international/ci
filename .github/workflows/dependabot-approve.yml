@@ -27,7 +27,10 @@
 #      requires every listed check. Every merge must go through tests; the
 #      review checks skip Dependabot PRs, so they cannot be listed. Add the
 #      file only after confirming those checks really run on Dependabot PRs
-#      (no `paths:` filter, no job `if:` that skips them);
+#      (no `paths:` filter, no job `if:` that skips them). Opt in only where
+#      "require branches to be up to date" (strict) is off or a merge queue
+#      runs: under strict, armed PRs stall BEHIND (nothing merges untested),
+#      and the app token cannot read the strict flag to warn about it;
 #   4. the repo has "Allow auto-merge" on.
 # Residual risk: a user with write access can create a commit through the API
 # with author dependabot[bot]; GitHub signs it as web-flow, so check 1 passes.
