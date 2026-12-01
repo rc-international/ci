@@ -30,7 +30,11 @@
 #      (no `paths:` filter, no job `if:` that skips them). Opt in only where
 #      "require branches to be up to date" (strict) is off or a merge queue
 #      runs: under strict, armed PRs stall BEHIND (nothing merges untested),
-#      and the app token cannot read the strict flag to warn about it;
+#      and the app token cannot read the strict flag to warn about it:
+#      GET repos/{o}/{r}/branches/{b} returns required_status_checks with only
+#      checks, contexts, enforcement_level (seen 2026-12-01, also on strict
+#      repo cre); `strict` is only on GET .../protection, which needs the
+#      Administration permission valors-release-bot does not have;
 #   4. the repo has "Allow auto-merge" on.
 # Residual risk: a user with write access can create a commit through the API
 # with author dependabot[bot]; GitHub signs it as web-flow, so check 1 passes.
