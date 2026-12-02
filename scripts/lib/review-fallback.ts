@@ -80,6 +80,11 @@ export function anthropicLabel(model: string): string {
   return `anthropic/${model}`
 }
 
+/** True for a label made by anthropicLabel: the review was served by the second provider. */
+export function isAnthropicLabel(label: string | undefined): boolean {
+  return Boolean(label?.startsWith('anthropic/'))
+}
+
 /** Minimal shape of the SDK client this file uses; lets tests inject a fake. */
 export interface AnthropicClientLike {
   messages: {
