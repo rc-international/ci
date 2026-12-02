@@ -7,6 +7,7 @@
 			"!scripts/lib/review-prompt.ts",
 			"!scripts/lib/impact-score.ts",
 			"!scripts/lib/stream-chat.ts",
+			"!scripts/lib/review-fallback.ts",
 			"!scripts/lib/commit-author-guard.ts",
 			"!scripts/lib/ci-review-determinism.ts",
 			"!scripts/lib/outcome-lines.ts",
