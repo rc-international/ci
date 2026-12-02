@@ -50,9 +50,8 @@ export function classifyApiFailure(errMessage: string): ApiFailureKind {
 /**
  * GitHub Actions annotation for an out-of-credit provider. Static text only: API
  * error bodies never enter a workflow command, so a hostile body cannot inject
- * one. No org alert channel (Discord/wilco-notify webhook) is reachable from
- * GitHub runners, so this annotation is the in-CI signal; paging is done by a
- * host-side balance check.
+ * one. This annotation is the only alert this script emits; it sends no webhook
+ * or other notification.
  */
 export function billingAnnotation(provider: string): string {
   return `::error title=${provider} out of credit::${provider} 402: out of credit. The review bot cannot call ${provider}; top up the balance. See the code-review log for the provider fallback result.`
@@ -113,10 +112,9 @@ const defaultClientFactory: AnthropicClientFactory = async ({ apiKey, timeoutMs 
 }
 
 /**
- * Request body for the review. Opus 5.5 cannot disable thinking and rejects
- * temperature / top_p with a 400, so neither is sent: depth is set with
- * output_config.effort. The JSON shape is requested in the prompt and parsed by
- * the same parser as the DeepInfra path.
+ * Request body for the review. Depth is set with output_config.effort; the request
+ * carries no temperature, top_p or thinking parameter. The JSON shape is requested
+ * in the prompt and parsed by the same parser as the DeepInfra path.
  */
 export function buildAnthropicRequest(opts: {
   model: string
