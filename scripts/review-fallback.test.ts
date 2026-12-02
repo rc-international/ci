@@ -97,7 +97,7 @@ describe('extractJsonObject', () => {
 describe('isAnthropicLabel', () => {
   // Mutation: change the prefix test -> fails.
   test('matches only provider-qualified labels', () => {
-    expect(isAnthropicLabel('anthropic/claude-opus-5-5')).toBe(true)
+    expect(isAnthropicLabel('anthropic/claude-sonnet-5-5')).toBe(true)
     expect(isAnthropicLabel('deepseek-ai/DeepSeek-V4-Pro')).toBe(false)
     expect(isAnthropicLabel(undefined)).toBe(false)
   })
@@ -105,10 +105,10 @@ describe('isAnthropicLabel', () => {
 
 describe('readAnthropicConfig', () => {
   // Mutation: change ANTHROPIC_DEFAULT_MODEL -> fails.
-  test('defaults to claude-opus-5-5, medium effort, no key', () => {
+  test('defaults to claude-sonnet-5-5, medium effort, no key', () => {
     const cfg = readAnthropicConfig({})
-    expect(cfg).toEqual({ apiKey: undefined, model: 'claude-opus-5-5', effort: 'medium' })
-    expect(ANTHROPIC_DEFAULT_MODEL).toBe('claude-opus-5-5')
+    expect(cfg).toEqual({ apiKey: undefined, model: 'claude-sonnet-5-5', effort: 'medium' })
+    expect(ANTHROPIC_DEFAULT_MODEL).toBe('claude-sonnet-5-5')
   })
 
   // Mutation: ignore CI_REVIEW_ANTHROPIC_MODEL -> fails. A blank key must read as absent.
@@ -116,20 +116,20 @@ describe('readAnthropicConfig', () => {
     expect(
       readAnthropicConfig({
         CI_REVIEW_ANTHROPIC_API_KEY: 'sk-ant-x',
-        CI_REVIEW_ANTHROPIC_MODEL: 'claude-sonnet-5-5',
+        CI_REVIEW_ANTHROPIC_MODEL: 'claude-opus-5-5',
         CI_REVIEW_ANTHROPIC_EFFORT: 'low',
       })
-    ).toEqual({ apiKey: 'sk-ant-x', model: 'claude-sonnet-5-5', effort: 'low' })
+    ).toEqual({ apiKey: 'sk-ant-x', model: 'claude-opus-5-5', effort: 'low' })
     expect(readAnthropicConfig({ CI_REVIEW_ANTHROPIC_API_KEY: '  ' }).apiKey).toBeUndefined()
     expect(readAnthropicConfig({ CI_REVIEW_ANTHROPIC_EFFORT: 'turbo' }).effort).toBe('medium')
   })
 })
 
 describe('Anthropic request', () => {
-  // Mutation: add temperature (or top_p) to buildAnthropicRequest -> 400 on Opus 5.5; this fails.
+  // Mutation: add temperature, top_p or thinking {type:'disabled'} to buildAnthropicRequest -> 400 on Sonnet 5.5; this fails.
   test('sends effort in output_config and no sampling params', () => {
-    const req = buildAnthropicRequest({ model: 'claude-opus-5-5', prompt: 'P', effort: 'low' })
-    expect(req.model).toBe('claude-opus-5-5')
+    const req = buildAnthropicRequest({ model: 'claude-sonnet-5-5', prompt: 'P', effort: 'low' })
+    expect(req.model).toBe('claude-sonnet-5-5')
     expect(req.output_config).toEqual({ effort: 'low' })
     expect('temperature' in req).toBe(false)
     expect('top_p' in req).toBe(false)

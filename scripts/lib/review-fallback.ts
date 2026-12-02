@@ -13,7 +13,7 @@
  */
 
 /** Default Anthropic review model. Override with CI_REVIEW_ANTHROPIC_MODEL. */
-export const ANTHROPIC_DEFAULT_MODEL = 'claude-opus-5-5'
+export const ANTHROPIC_DEFAULT_MODEL = 'claude-sonnet-5-5'
 
 /** Effort levels the Messages API accepts in output_config.effort. */
 export const ANTHROPIC_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const

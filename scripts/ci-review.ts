@@ -19,7 +19,7 @@
  *                                    (default: deepseek-ai/DeepSeek-V4-Pro; '' disables)
  *   CI_REVIEW_ANTHROPIC_API_KEY    — Anthropic key for the provider fallback. Used only when DeepInfra
  *                                    fails with a billing/auth error (402/401/quota). Unset = skip notice.
- *   CI_REVIEW_ANTHROPIC_MODEL      — Anthropic model (default: claude-opus-5-5)
+ *   CI_REVIEW_ANTHROPIC_MODEL      — Anthropic model (default: claude-sonnet-5-5)
  *   CI_REVIEW_ANTHROPIC_EFFORT     — output_config.effort: low|medium|high|xhigh|max (default: medium)
  *   CI_REVIEW_ENDPOINT             — endpoint override (default: DeepInfra chat/completions)
  *   CI_REVIEW_BOT_LOGIN            — login of the reviewing bot, to find its prior reviews
