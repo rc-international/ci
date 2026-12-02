@@ -64,6 +64,7 @@ import {
   anthropicLabel,
   billingAnnotation,
   callAnthropicReview,
+  extractJsonObject,
   isAnthropicLabel,
   isBillingFailure,
   readAnthropicConfig,
@@ -447,12 +448,12 @@ async function callAnthropicFallback(
       timeoutMs: CI_TIMEOUT_MS,
       clientFactory: cfg.clientFactory,
     })
-    const findings = parseReviewContent(raw)
+    const findings = parseReviewContent(extractJsonObject(raw))
     console.warn(`[ci-review] Review served by fallback provider ${label}.`)
     return { findings, apiError: false, model: label }
   } catch (err) {
     console.error(`[ci-review] ${label} fallback failed:`, (err as Error)?.message || err)
-    return { findings: [], apiError: true, billing: true }
+    return { findings: [], apiError: true }
   }
 }
 

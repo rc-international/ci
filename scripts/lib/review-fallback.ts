@@ -30,10 +30,11 @@ export type ApiFailureKind = 'billing' | 'overload' | 'other'
  * retry nor the second DeepInfra model is useful. Matches the message text that
  * streamChatCompletion builds (`stream API returned 402: ...`), not a bare
  * number: "truncated after 402 chars" must not count.
- * 429 is NOT billing unless the text says quota (OpenAI-style insufficient_quota).
+ * 429 is NOT billing unless the text says the quota is exhausted (insufficient_quota).
+ * The words "billing" or "quota" alone do not match: a 5xx body can link to a billing page.
  */
 const BILLING_PATTERN =
-  /returned (?:401|402)\b|payment required|positive balance|insufficient[_ ](?:balance|credits?|funds|quota)|out of credit|quota|billing/i
+  /returned (?:401|402)\b|payment required|positive balance|insufficient[_ ](?:balance|credits?|funds|quota)|out of credit|(?:exceeded|exhausted)\b[^"]{0,40}\bquota|\bquota\b[^"]{0,20}(?:exceeded|exhausted)/i
 const OVERLOAD_PATTERN = /\b(?:429|503)\b|engine_overloaded/
 
 export function isBillingFailure(errMessage: string): boolean {
@@ -82,6 +83,17 @@ export function anthropicLabel(model: string): string {
 /** True for a label made by anthropicLabel: the review was served by the second provider. */
 export function isAnthropicLabel(label: string | undefined): boolean {
   return Boolean(label?.startsWith('anthropic/'))
+}
+
+/**
+ * Pull the JSON object out of a model answer that may carry prose or a fence around it.
+ * Anthropic gets no response_format, so the answer is trimmed to the outermost braces.
+ * Returns the input unchanged when it has no braces (the parser then fails closed).
+ */
+export function extractJsonObject(raw: string): string {
+  const start = raw.indexOf('{')
+  const end = raw.lastIndexOf('}')
+  return start !== -1 && end > start ? raw.slice(start, end + 1) : raw
 }
 
 /** Minimal shape of the SDK client this file uses; lets tests inject a fake. */
@@ -151,6 +163,10 @@ export async function callAnthropicReview(opts: {
   }
   if (message.stop_reason === 'refusal') {
     throw new Error('anthropic refused the review request: stop_reason=refusal')
+  }
+  // Any other early stop (pause_turn, context window) leaves a partial review.
+  if (message.stop_reason && !['end_turn', 'stop_sequence'].includes(message.stop_reason)) {
+    throw new Error('anthropic stopped early: stop_reason=' + message.stop_reason)
   }
   const text = message.content
     .filter((b) => b.type === 'text' && typeof b.text === 'string')

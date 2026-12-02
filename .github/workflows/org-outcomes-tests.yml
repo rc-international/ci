@@ -16,6 +16,7 @@ on:
       - .github/workflows/wilco-sync-check.yml
       - .github/scripts/org-outcomes.test.ts
       - .github/scripts/code-review-wiring.test.ts
+      - scripts/review-fallback.test.ts
       - package.json
       - bun.lock
   workflow_dispatch:

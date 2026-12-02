@@ -131,6 +131,15 @@ jobs:
         with:
           bun-version: latest
 
+      # Non-blocking visibility check for the provider fallback: the SDK is resolved by Bun at run time
+      # from the pin in .ci/package.json. A failure here is a warning, and the review itself degrades
+      # to the skip notice if the fallback is ever needed.
+      - name: Check Anthropic SDK resolves (fallback provider)
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        continue-on-error: true
+        working-directory: .ci
+        run: bun -e "const m = await import('@anthropic-ai/sdk/package.json'); console.log('anthropic sdk', m.default.version)"
+
       - name: Run CI code review
         if: github.event.pull_request.user.login != 'dependabot[bot]'
         env:

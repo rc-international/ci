@@ -19,6 +19,7 @@ import {
   buildAnthropicRequest,
   callAnthropicReview,
   classifyApiFailure,
+  extractJsonObject,
   isAnthropicLabel,
   readAnthropicConfig,
 } from './lib/review-fallback'
@@ -52,6 +53,16 @@ describe('classifyApiFailure', () => {
     expect(classifyApiFailure('stream API returned 500: internal error')).toBe('other')
   })
 
+  // Mutation: put bare `billing` back into BILLING_PATTERN -> a 500 that links a billing page reads as billing; fails.
+  test('a 5xx body that mentions billing or quota is not a billing failure', () => {
+    expect(
+      classifyApiFailure(
+        'stream API returned 500: {"error":"internal; see https://deepinfra.com/dash/billing for quota info"}'
+      )
+    ).toBe('other')
+    expect(classifyApiFailure('stream API returned 503: billing service degraded')).toBe('overload')
+  })
+
   // Mutation: replace `returned (?:401|402)` with `\b(?:401|402)\b` -> the chars-count message flips to billing.
   test('a bare 402 inside other text is not a billing error', () => {
     expect(classifyApiFailure('stream truncated: finish_reason=length after 402 chars')).toBe(
@@ -67,6 +78,19 @@ describe('billingAnnotation', () => {
     expect(line.startsWith('::error ')).toBe(true)
     expect(line).toContain('DeepInfra 402: out of credit')
     expect(line.includes('\n')).toBe(false)
+  })
+})
+
+describe('extractJsonObject', () => {
+  // Mutation: return raw unchanged -> prose around the JSON breaks the parser; fails.
+  test('trims prose and fences around the outermost braces', () => {
+    expect(extractJsonObject('Here is the review:\n```json\n{"findings":[]}\n```\nDone.')).toBe(
+      '{"findings":[]}'
+    )
+    expect(extractJsonObject('{"a":{"b":1}}')).toBe('{"a":{"b":1}}')
+  })
+  test('text with no object is returned unchanged so parsing fails closed', () => {
+    expect(extractJsonObject('Looks fine')).toBe('Looks fine')
   })
 })
 
@@ -169,6 +193,24 @@ describe('Anthropic request', () => {
         clientFactory: factory,
       })
     ).rejects.toThrow('stop_reason=max_tokens')
+  })
+
+  // Mutation: delete the early-stop check -> pause_turn text is returned as a complete review; fails.
+  test('a pause_turn stop is an error, not a complete review', async () => {
+    const { factory } = fakeFactory({
+      stop_reason: 'pause_turn',
+      content: [{ type: 'text', text: '{"findings":[]}' }],
+    })
+    await expect(
+      callAnthropicReview({
+        apiKey: 'k',
+        model: 'm',
+        effort: 'low',
+        prompt: 'P',
+        timeoutMs: 1000,
+        clientFactory: factory,
+      })
+    ).rejects.toThrow('stopped early')
   })
 
   // Mutation: delete the empty-text check -> '' reaches JSON.parse; this fails with a different error.
