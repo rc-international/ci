@@ -1,4 +1,4 @@
-# Org-wide business outcomes: the owner's 20 outcomes (2026-11-11) plus o21 (2026-11-13) and o22 (2026-11-23), one registry for every repo.
+# Org-wide business outcomes: the owner's 20 outcomes (2026-11-11) plus o21 (2026-11-13), o22 (2026-11-23) and o23 (2026-12-04), one registry for every repo.
 #
 # Source: owner message 2026-11-11 (verbatim list in the plan below).
 # Plan:   /home/kev/thoughts/shared/plans/wilco/2026-11-11-business-outcome-tracking-20.md
@@ -279,4 +279,17 @@ outcomes:
       adapter: third-umpire
       description: "Daily: specs passed / total from the header of the nightly sweep report (third-umpire-v2 last-sweep.md, published to /home/shared/umpire/last-sweep.md on zeus); night D = the report generated on UTC day D+1, and BLOCKED counts as not passed. Issues: GitHub issues labelled tu-bug across rc-international, created on D and open at read time. A stale report is unmeasured, never a value. Gap: the open count has no history, so a late or repeated run reads the open count of that moment"
     owner_repos: [third-umpire-v2, menu-expert, communications-expert, forecasting-expert, website-expert, how-to-expert, valors-mobile]
+    window_days: 30
+
+  # o23: requested 2026-12-04 (session 792d228f) by the owner as "expert improvement": product
+  # improvements to the experts and their app surfaces (first: owner-placed inline article photos,
+  # valors-mobile + communications-expert). Judged by the owner, not a metric.
+  - id: o23_expert_improvement
+    week: 1
+    statement: Expert improvement - owner-facing improvements to the experts and their app surfaces
+    target: "Owner confirms each shipped improvement works as intended on Bonsai within 30 days of merge"
+    target_source: estimate
+    type: human_reported
+    blocker: "No automated data source: the owner reports whether each improvement landed. A feature-usage adapter (for example share of articles with owner-placed inline photos) can replace this later"
+    owner_repos: [valors-mobile, communications-expert]
     window_days: 30
