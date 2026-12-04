@@ -2,6 +2,9 @@
 	"name": "ci",
 	"private": true,
 	"description": "Declares only what the tests in .github/scripts import. The review scripts run without an install.",
+	"dependencies": {
+		"@anthropic-ai/sdk": "1.16.0"
+	},
 	"devDependencies": {
 		"yaml": "^2.3.4"
 	}

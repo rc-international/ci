@@ -39,6 +39,20 @@ describe("code-review.yml feeds the gate the org registry", () => {
 		expect(review?.env?.CI_ORG_OUTCOMES_REQUIRED).toBe("1");
 	});
 
+	test("the review step receives the Anthropic fallback key, declared optional", () => {
+		const wf = load("code-review.yml") as unknown as {
+			on: { workflow_call: { secrets: Record<string, { required?: boolean }> } };
+		};
+		const review = all.find((s) => s.run === "bun .ci/scripts/ci-review.ts");
+		expect(review?.env?.CI_REVIEW_ANTHROPIC_API_KEY).toBe(
+			"${{ secrets.CI_REVIEW_ANTHROPIC_API_KEY }}",
+		);
+		// A required secret would fail dependabot runs at secret-binding time.
+		expect(
+			wf.on.workflow_call.secrets.CI_REVIEW_ANTHROPIC_API_KEY.required,
+		).toBe(false);
+	});
+
 	test("the ci checkout that holds ci-review.ts also carries outcomes/", () => {
 		const co = all.find(
 			(s) =>
