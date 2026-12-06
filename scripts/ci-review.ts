@@ -17,6 +17,10 @@
  *   CI_REVIEW_MODEL                — model override (default: zai-org/GLM-5.2)
  *   CI_REVIEW_FALLBACK_MODEL       — tried when the primary is overloaded/failing
  *                                    (default: deepseek-ai/DeepSeek-V4-Pro; '' disables)
+ *   CI_REVIEW_ANTHROPIC_API_KEY    — Anthropic key for the provider fallback. Used only when DeepInfra
+ *                                    fails with a billing/auth error (402/401/quota). Unset = skip notice.
+ *   CI_REVIEW_ANTHROPIC_MODEL      — Anthropic model (default: claude-sonnet-5-5)
+ *   CI_REVIEW_ANTHROPIC_EFFORT     — output_config.effort: low|medium|high|xhigh|max (default: medium)
  *   CI_REVIEW_ENDPOINT             — endpoint override (default: DeepInfra chat/completions)
  *   CI_REVIEW_BOT_LOGIN            — login of the reviewing bot, to find its prior reviews
  *                                    (default: valors-release-bot; a `[bot]` suffix is ignored)
@@ -54,6 +58,17 @@ import {
   type OutcomeSeverity,
   scanOwnerProvenance,
 } from './lib/outcome-lines.js'
+import {
+  type AnthropicClientFactory,
+  type AnthropicConfig,
+  anthropicLabel,
+  billingAnnotation,
+  callAnthropicReview,
+  extractJsonObject,
+  isAnthropicLabel,
+  isBillingFailure,
+  readAnthropicConfig,
+} from './lib/review-fallback.js'
 import {
   buildReviewPrompt,
   PR_BODY_REQUIRED_SECTIONS,
@@ -120,6 +135,8 @@ export function retryDelayMs(
 ): number | null {
   // max_tokens truncation repeats with identical params — do not retry it.
   if (errMessage.includes('finish_reason=length')) return null
+  // 402/401/quota: the account cannot serve any DeepInfra model; retrying is a wasted call.
+  if (isBillingFailure(errMessage)) return null
   if (isOverload(errMessage)) {
     if (hasFallback && retry > OVERLOAD_RETRIES_BEFORE_FALLBACK) return null
     return OVERLOAD_BACKOFF_MS[retry - 1] ?? null
@@ -167,6 +184,8 @@ interface ReviewResult {
   apiError: boolean
   /** Model that produced the findings (set when apiError is false). */
   model?: string
+  /** Set when apiError is a billing/auth failure (402/401/quota), not an outage. */
+  billing?: boolean
 }
 
 interface DiffInfo {
@@ -346,6 +365,20 @@ interface CallReviewOptions {
   sleep?: (ms: number) => Promise<void>
   /** "Previously rebutted on this PR" section appended to the user message. */
   rebuttalContext?: string
+  /** Second provider, used only after a DeepInfra billing/auth failure. Default: read from env. */
+  anthropic?: AnthropicConfig & { clientFactory?: AnthropicClientFactory }
+}
+
+// One annotation per process: a re-entry must not repeat it.
+let billingAnnotated = false
+export function resetBillingAnnotationForTest(): void {
+  billingAnnotated = false
+}
+function annotateBilling(): void {
+  if (billingAnnotated) return
+  billingAnnotated = true
+  // stdout: the Actions runner parses workflow commands there.
+  console.log(billingAnnotation('DeepInfra'))
 }
 
 async function callReviewModel(
@@ -357,6 +390,7 @@ async function callReviewModel(
 ): Promise<ReviewResult> {
   const models = opts.models ?? reviewModels(REVIEW_MODEL, FALLBACK_MODEL)
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  let billingFailure = false
   for (const [i, model] of models.entries()) {
     const hasFallback = i < models.length - 1
     const result = await callOneModel(
@@ -373,11 +407,89 @@ async function callReviewModel(
       if (i > 0) console.warn(`[ci-review] Review served by fallback model ${model}.`)
       return result
     }
+    if (result.billing) {
+      // The second DeepInfra model shares this account's balance: skip it.
+      billingFailure = true
+      break
+    }
     if (hasFallback) {
       console.warn(`[ci-review] ${model} unavailable — switching to fallback ${models[i + 1]}.`)
     }
   }
+  if (billingFailure) {
+    return callAnthropicFallback(diff, fileContext, prBody, opts)
+  }
   return { findings: [], apiError: true }
+}
+
+/** Second provider after a DeepInfra billing/auth failure. No key = today's skip behaviour. */
+async function callAnthropicFallback(
+  diff: string,
+  fileContext: string,
+  prBody: string,
+  opts: CallReviewOptions
+): Promise<ReviewResult> {
+  const cfg: NonNullable<CallReviewOptions['anthropic']> =
+    opts.anthropic ?? readAnthropicConfig(process.env)
+  if (!cfg.apiKey) {
+    console.warn(
+      '[ci-review] DeepInfra billing failure and CI_REVIEW_ANTHROPIC_API_KEY is not set: provider fallback not configured, review skipped.'
+    )
+    return { findings: [], apiError: true, billing: true }
+  }
+  const label = anthropicLabel(cfg.model)
+  console.warn(`[ci-review] DeepInfra billing failure — falling back to ${label}.`)
+  try {
+    const raw = await callAnthropicReview({
+      apiKey: cfg.apiKey,
+      model: cfg.model,
+      effort: cfg.effort,
+      prompt: buildReviewMessage(diff, fileContext, prBody, opts.rebuttalContext ?? ''),
+      timeoutMs: CI_TIMEOUT_MS,
+      clientFactory: cfg.clientFactory,
+    })
+    const findings = parseReviewContent(extractJsonObject(raw))
+    console.warn(`[ci-review] Review served by fallback provider ${label}.`)
+    return { findings, apiError: false, model: label }
+  } catch (err) {
+    console.error(`[ci-review] ${label} fallback failed:`, (err as Error)?.message || err)
+    return { findings: [], apiError: true }
+  }
+}
+
+function buildReviewMessage(
+  diff: string,
+  fileContext: string,
+  prBody: string,
+  rebuttalContext: string
+): string {
+  return `${REVIEW_PROMPT}\n\n${buildUserMessage(diff, fileContext, prBody, rebuttalContext)}`
+}
+
+/** Parse the model's JSON answer into valid findings. Throws on anything else (fail closed). */
+function parseReviewContent(raw: string): ReviewFinding[] {
+  // Strip an accidental ```json fence like the pre-push extractFindings does.
+  const content = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+
+  const parsed = JSON.parse(content) as { findings?: unknown } | ReviewFinding[]
+  const findings = Array.isArray(parsed)
+    ? parsed
+    : parsed && Array.isArray(parsed.findings)
+      ? parsed.findings
+      : (() => {
+          throw new Error('Review response must contain a findings array')
+        })()
+  return findings.filter(
+    (f) =>
+      f.file &&
+      f.severity &&
+      f.category &&
+      f.description &&
+      ['critical', 'high', 'medium', 'low', 'needs-verification'].includes(f.severity)
+  )
 }
 
 async function callOneModel(
@@ -403,7 +515,7 @@ async function callOneModel(
           messages: [
             {
               role: 'user',
-              content: `${REVIEW_PROMPT}\n\n${buildUserMessage(diff, fileContext, prBody, rebuttalContext)}`,
+              content: buildReviewMessage(diff, fileContext, prBody, rebuttalContext),
             },
           ],
           temperature: REVIEW_TEMPERATURE,
@@ -415,32 +527,7 @@ async function callOneModel(
         timeoutMs: CI_TIMEOUT_MS,
       })
 
-      // Strip an accidental ```json fence like the pre-push extractFindings does.
-      const content = raw
-        .trim()
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/, '')
-
-      const parsed = JSON.parse(content) as { findings?: unknown } | ReviewFinding[]
-      const findings = Array.isArray(parsed)
-        ? parsed
-        : parsed && Array.isArray(parsed.findings)
-          ? parsed.findings
-          : (() => {
-              throw new Error('Review response must contain a findings array')
-            })()
-      return {
-        findings: findings.filter(
-          (f) =>
-            f.file &&
-            f.severity &&
-            f.category &&
-            f.description &&
-            ['critical', 'high', 'medium', 'low', 'needs-verification'].includes(f.severity)
-        ),
-        apiError: false,
-        model,
-      }
+      return { findings: parseReviewContent(raw), apiError: false, model }
     } catch (err) {
       const e = err as Error
       if (e?.name === 'TimeoutError' || e?.name === 'AbortError') {
@@ -448,7 +535,12 @@ async function callOneModel(
       } else {
         console.error(`[ci-review] ${model} review API error:`, e?.message || err)
       }
-      const delay = retryDelayMs(attempt + 1, String(e?.message ?? err), hasFallback)
+      const message = String(e?.message ?? err)
+      if (isBillingFailure(message)) {
+        annotateBilling()
+        return { findings: [], apiError: true, billing: true }
+      }
+      const delay = retryDelayMs(attempt + 1, message, hasFallback)
       if (delay === null) return { findings: [], apiError: true }
       console.log(`[ci-review] Retrying ${model} in ${delay / 1000}s (attempt ${attempt + 2})...`)
       await sleep(delay)
@@ -542,6 +634,12 @@ function deterministicEvent<T extends 'APPROVE' | 'COMMENT'>(
  * a COMMENT review does not replace either on GitHub, and this script dismisses
  * nothing. `servedModel` undefined (verdict reused from a prior primary review) is
  * treated as primary.
+ *
+ * A review served by the second PROVIDER (Anthropic, after a DeepInfra billing
+ * failure) is authoritative like the primary: it can APPROVE / REQUEST_CHANGES and
+ * writes the cache marker. The advisory rule exists for the weaker same-account
+ * DeepInfra fallback model; when DeepInfra is dead, an advisory review would block
+ * every merge. The body records which provider served the review.
  */
 function composeReview(input: {
   deterministic: ReviewFinding[]
@@ -552,8 +650,11 @@ function composeReview(input: {
   fileCount: number
   impactScore?: ImpactScore
 }): { event: 'REQUEST_CHANGES' | 'COMMENT' | 'APPROVE'; body: string; failCheck: boolean } {
+  const servedProvider = isAnthropicLabel(input.servedModel) ? input.servedModel : undefined
   const fallbackModel =
-    input.servedModel && input.servedModel !== REVIEW_MODEL ? input.servedModel : undefined
+    input.servedModel && input.servedModel !== REVIEW_MODEL && !servedProvider
+      ? input.servedModel
+      : undefined
   const findings = [...input.deterministic, ...input.model]
   let event = reviewEvent(findings)
   // A fallback review never APPROVEs either: a weaker model's clean pass must not
@@ -566,6 +667,7 @@ function composeReview(input: {
     fileCount: input.fileCount,
     impactScore: input.impactScore,
     fallbackModel,
+    servedProvider,
     cacheMarker: fallbackModel ? null : input.cacheMarker,
   })
   // Branch protection needs an approving review; a fallback COMMENT cannot supply
@@ -581,6 +683,8 @@ interface FormatOptions {
   impactScore?: ImpactScore
   /** Set when the fallback model served the review, so readers know. */
   fallbackModel?: string
+  /** Set when the second provider (Anthropic) served an authoritative review. */
+  servedProvider?: string
   /** Hidden verdict-cache marker (see encodeCacheMarker); appended last. */
   cacheMarker?: string | null
 }
@@ -609,6 +713,13 @@ function formatReviewBody(rawFindings: ReviewFinding[], opts: FormatOptions): st
   lines.push('')
   lines.push('> This review was generated by the wilco CI code review pipeline.')
   lines.push('')
+
+  if (opts.servedProvider) {
+    lines.push(
+      `> **Note:** DeepInfra was unavailable (billing or auth failure); this review was served by ${opts.servedProvider} and carries the same weight as the primary review.`
+    )
+    lines.push('')
+  }
 
   if (opts.fallbackModel) {
     lines.push(
@@ -1572,6 +1683,7 @@ export {
   buildReviewPrompt,
   buildUserMessage,
   callReviewModel,
+  parseReviewContent,
   getManualApprovalFromEnv,
   isApprovedComment,
   isTrustedApprovalAssociation,
