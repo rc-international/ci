@@ -74,6 +74,7 @@ const BRANCH = {
 		required_status_checks: {
 			contexts: [
 				"review / code-review",
+				"dependabot-approve / approve",
 				"Build Check",
 				"Unit & Integration Tests",
 			],
@@ -210,6 +211,20 @@ describe("Decide auto-merge", () => {
 		expect(r).toMatchObject({ code: 0, outputs: { arm: "false" } });
 	});
 
+	// WHY: without it, a push onto an armed PR can merge before this job re-checks and disarms.
+	test("is not armed unless dependabot-approve / approve itself is a required check", async () => {
+		const branch = {
+			protected: true,
+			protection: {
+				required_status_checks: {
+					contexts: ["Build Check", "Unit & Integration Tests"],
+				},
+			},
+		};
+		const r = await run("Decide auto-merge", { branch });
+		expect(r).toMatchObject({ code: 0, outputs: { arm: "false" } });
+	});
+
 	test("listing a review check (which skips Dependabot PRs) fails the run", async () => {
 		const r = await run("Decide auto-merge", {
 			optin: "Build Check\nCodeRabbit\n",
@@ -239,6 +254,7 @@ describe("Decide auto-merge", () => {
 					type: "required_status_checks",
 					parameters: {
 						required_status_checks: [
+							{ context: "dependabot-approve / approve" },
 							{ context: "Build Check" },
 							{ context: "Unit & Integration Tests" },
 						],
