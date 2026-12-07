@@ -36,8 +36,11 @@
 #      repo cre); `strict` is only on GET .../protection, which needs the
 #      Administration permission valors-release-bot does not have;
 #   4. the repo has "Allow auto-merge" on.
-# Residual risk: a user with write access can create a commit through the API
-# with author dependabot[bot]; GitHub signs it as web-flow, so check 1 passes.
+# Forged-author risk (UNVERIFIED, issue ci#58): per GitHub docs, a commit a
+# user makes with author dependabot[bot] fails check 1. The contents API sets
+# the committer to the user, raw git-data commits are unsigned, GraphQL
+# createCommitOnBranch cannot set the author, and a locally signed commit has
+# the signer as committer. Prove this on a scratch repo before any opt-in.
 # A merge made with the app token triggers push-to-main workflows (deploys).
 
 name: Dependabot Auto-Approve
