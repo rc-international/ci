@@ -1,4 +1,4 @@
-# Org-wide business outcomes: the owner's 20 outcomes (2026-11-11) plus o21 (2026-11-13), o22 (2026-11-23) and o23 (2026-12-04), one registry for every repo.
+# Org-wide business outcomes: the owner's 20 outcomes (2026-11-11) plus o21 (2026-11-13), o22 (2026-11-23), o23 (2026-12-04) and o24 (2026-12-07), one registry for every repo.
 #
 # Source: owner message 2026-11-11 (verbatim list in the plan below).
 # Plan:   /home/kev/thoughts/shared/plans/wilco/2026-11-11-business-outcome-tracking-20.md
@@ -8,7 +8,7 @@
 # scripts/sync-ci.sh): a PR names one by id on `Business outcome:` / `Feeds:`.
 # Repo-local ids in config/business_outcomes.yaml keep working beside these.
 # Schema is enforced by scripts/lib/org-outcomes.ts and .github/scripts/org-outcomes.test.ts
-# (unique `oNN_snake_name` ids, known `type`, `measure` or `blocker`, exactly 22 entries).
+# (unique `oNN_snake_name` ids, known `type`, `measure` or `blocker`, exactly 24 entries).
 #
 # Fields
 #   week          1 or 2 (the owner's delivery week)
@@ -292,4 +292,18 @@ outcomes:
     type: human_reported
     blocker: "No automated data source: the owner reports whether each improvement landed. A feature-usage adapter (for example share of articles with owner-placed inline photos) can replace this later"
     owner_repos: [valors-mobile, communications-expert]
+    window_days: 30
+
+  # o24: requested 2026-12-07 by the owner ("business outcome is reduce rework", session ec726d32).
+  # Metric (wilco dev-stats, rework-by-dev PR): fix-of-own-PR = a merged fix/revert PR whose deleted or
+  # changed lines blame to a PR the same dev merged in the previous 14 days. Rework rate = those PRs /
+  # merged PRs, per dev and in total. Unmeasured until the outcome-track adapter reads it.
+  - id: o24_reduce_rework
+    week: 1
+    statement: Reduce rework
+    target: "Rework rate trends down week over week; the owner sets the numeric target after a 2-week baseline"
+    target_source: estimate
+    type: unmeasured
+    blocker: "No outcome-track adapter yet: the per-dev rework rate is reported in wilco dev-stats first (rework-by-dev table); an adapter that records the daily rate replaces this blocker"
+    owner_repos: [wilco]
     window_days: 30
