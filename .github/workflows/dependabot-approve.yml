@@ -106,18 +106,21 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
-          foreign=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/commits" --jq '.[]
-            | select(.author.login != "dependabot[bot]" or .committer.login != "web-flow"
-                     or .commit.verification.reason != "valid") | .sha[0:7]')
-          # The commits endpoint lists at most 250 commits; an unchecked tail
-          # must not pass. Dependabot PRs have one commit.
-          total=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.commits')
-          if [ "$total" -gt 250 ]; then foreign="${foreign} (${total} commits, over the 250 the API lists)"; fi
-          # The approval is pinned to HEAD_SHA, so the list just checked must
-          # end at HEAD_SHA. If a push or force-push raced this run, do not
-          # approve here; the run for the new head decides.
-          last=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/commits" --jq '.[].sha' | tail -n 1)
-          if [ "$last" != "$HEAD_SHA" ]; then foreign="${foreign} (head moved: listed ${last:0:7}, event ${HEAD_SHA:0:7})"; fi
+          # ONE read of the commit list; every test below uses this same copy,
+          # so a push between API calls cannot split what was checked.
+          commits=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/commits" --jq '.[]
+            | [.sha, (.author.login != "dependabot[bot]" or .committer.login != "web-flow"
+                      or .commit.verification.reason != "valid")] | @tsv')
+          foreign=$(awk -F'\t' '$2 == "true" { printf "%s ", substr($1, 1, 7) }' <<< "$commits")
+          # The endpoint lists at most 250 commits: a list that long may hide an
+          # unchecked tail. Dependabot PRs have one commit.
+          count=$(awk 'NF' <<< "$commits" | wc -l)
+          if [ "$count" -ge 250 ]; then foreign="${foreign}(${count}+ commits, the API lists at most 250) "; fi
+          # The approval is pinned to HEAD_SHA, so the checked list must end at
+          # HEAD_SHA. If a push or force-push raced this run, do not approve
+          # here; the run for the new head decides.
+          last=$(awk -F'\t' 'NF { s = $1 } END { print s }' <<< "$commits")
+          if [ "$last" != "$HEAD_SHA" ]; then foreign="${foreign}(head moved: listed ${last:0:7}, event ${HEAD_SHA:0:7})"; fi
           if [ -n "$foreign" ]; then
             echo "::warning::PR #${PR_NUMBER} has commits that are not Dependabot's (${foreign//$'\n'/ }). No bot approval, no auto-merge; a human reviews and merges."
             # An earlier approval of the pure-Dependabot head must not carry
