@@ -35,7 +35,10 @@
 #      checks, contexts, enforcement_level (seen 2026-12-01, also on strict
 #      repo cre); `strict` is only on GET .../protection, which needs the
 #      Administration permission valors-release-bot does not have;
-#   4. the repo has "Allow auto-merge" on.
+#   4. the base branch also requires `dependabot-approve / approve` (this
+#      job's check), so a push onto an armed PR waits for the re-check that
+#      disarms it instead of racing it;
+#   5. the repo has "Allow auto-merge" on.
 # Forged-author risk (UNVERIFIED, issue ci#58): per GitHub docs, a commit a
 # user makes with author dependabot[bot] fails check 1. The contents API sets
 # the committer to the user, raw git-data commits are unsigned, GraphQL
@@ -161,6 +164,11 @@ jobs:
           missing=$(awk 'NR == FNR { req[$0]; next } !($0 in req)' \
             <(printf '%s\n' "$required") <(printf '%s\n' "$listed"))
           [ -z "$missing" ] || off "listed test checks are not required on ${BASE}: ${missing//$'\n'/, }"
+          # A push onto an armed PR must not merge before this job re-checks
+          # the new head and disarms. Requiring this job's own check makes
+          # GitHub wait for it on every head (skipped on human PRs = passes).
+          grep -qxF 'dependabot-approve / approve' <<< "$required" \
+            || off "'dependabot-approve / approve' is not a required check on ${BASE}, so a push could merge before the re-check"
 
           settings=$(gh api "repos/${REPO}" --jq '"\(.allow_auto_merge) \(.allow_rebase_merge) \(.allow_merge_commit)"')
           read -r auto rebase mergecommit <<< "$settings"
