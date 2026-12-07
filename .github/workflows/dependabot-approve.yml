@@ -122,17 +122,25 @@ jobs:
           count=$(awk 'NF' <<< "$commits" | wc -l)
           if [ "$count" -ge 250 ]; then foreign="${foreign}(${count}+ commits, the API lists at most 250) "; fi
           # The approval is pinned to HEAD_SHA, so the checked list must end at
-          # HEAD_SHA. If a push or force-push raced this run, do not approve
-          # here; the run for the new head decides.
+          # HEAD_SHA. If it does not, this run is STALE (a push raced it, or
+          # events ran out of order): do nothing at all. No approval, no
+          # dismissal, no disarm; the run for the listed head decides.
           last=$(awk -F'\t' 'NF { s = $1 } END { print s }' <<< "$commits")
-          if [ "$last" != "$HEAD_SHA" ]; then foreign="${foreign}(head moved: listed ${last:0:7}, event ${HEAD_SHA:0:7})"; fi
+          if [ "$last" != "$HEAD_SHA" ]; then
+            echo "::notice::Stale run for PR #${PR_NUMBER}: listed head ${last:0:7}, event head ${HEAD_SHA:0:7}. The run for the listed head decides."
+            { echo "ok=false"; echo "stale=true"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -n "$foreign" ]; then
             echo "::warning::PR #${PR_NUMBER} has commits that are not Dependabot's (${foreign//$'\n'/ }). No bot approval, no auto-merge; a human reviews and merges."
             # An earlier approval of the pure-Dependabot head must not carry
             # over to the foreign commit: dismiss every APPROVED review by
             # this bot, so a human review is needed again.
-            for id in $(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/reviews" \
-                --jq '.[] | select(.user.login == "valors-release-bot[bot]" and .state == "APPROVED") | .id'); do
+            # Checked assignment: an API failure fails the step (set -e); a
+            # `for` over a failed $(...) would silently loop zero times.
+            ids=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/reviews" \
+                --jq '.[] | select(.user.login == "valors-release-bot[bot]" and .state == "APPROVED") | .id')
+            for id in $ids; do
               jq -n '{message: "Dismissed: the PR now has commits that are not Dependabot'\''s."}' \
                 | gh api -X PUT "repos/${REPO}/pulls/${PR_NUMBER}/reviews/${id}/dismissals" --input - --silent
               echo "::warning::Dismissed bot approval ${id}."
@@ -195,12 +203,11 @@ jobs:
           fi
 
           # Required checks from classic protection AND rulesets. A protected
-          # branch whose protection details are hidden must not read as "no
-          # checks": jq errors and we refuse.
+          # read that misses some checks (no classic status checks, or details
+          # hidden from the token) can only make the comparisons below fail,
+          # so it can block an arm but never allow one.
           classic=$(gh api "repos/${REPO}/branches/${BASE}" --jq '
-            if .protected and (.protection.required_status_checks | not)
-            then error("protection details not visible")
-            else (.protection.required_status_checks.contexts // [])[] end')
+            (.protection.required_status_checks.contexts // [])[]')
           ruleset=$(gh api --paginate "repos/${REPO}/rules/branches/${BASE}" --jq '.[]
             | select(.type == "required_status_checks") | .parameters.required_status_checks[].context')
           required=$(printf '%s\n%s\n' "$classic" "$ruleset" | awk 'NF' | sort -u)
@@ -242,7 +249,7 @@ jobs:
       # inherit an arm from an earlier run. The read-back makes a failed
       # disarm fail the job (required check red) instead of passing silently.
       - name: Disarm auto-merge
-        if: (failure() || cancelled() || steps.decide.outputs.arm != 'true') && steps.app-token.outputs.token != ''
+        if: (failure() || cancelled() || (steps.decide.outputs.arm != 'true' && steps.authors.outputs.stale != 'true')) && steps.app-token.outputs.token != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
