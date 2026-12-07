@@ -46,11 +46,15 @@ if [ "$1" = pr ]; then
   esac
 fi
 ep=""; q="."; while [ $# -gt 0 ]; do
-  case "$1" in --jq) q="$2"; shift ;; api|--paginate) ;; -*) ;; *) [ -z "$ep" ] && ep="$1" ;; esac; shift
+  case "$1" in --jq) q="$2"; shift ;; -X|--input) shift ;; api|--paginate|--silent) ;; -*) ;; *) [ -z "$ep" ] && ep="$1" ;; esac; shift
 done
 case "$ep" in
   */commits) body="$FX_COMMITS" ;;
+  */reviews/*/dismissals) echo "$ep" >> "$OUT/dismissed"; exit 0 ;;
+  */reviews) body="$FX_REVIEWS" ;;
+  */contents/.github/dependabot-automerge-checks?ref=main) ;&
   */contents/.github/dependabot-automerge-checks*)
+    case "$ep" in *"?ref=main") ;; *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
     if [ -n "$FX_OPTIN_ERR" ]; then echo "gh: $FX_OPTIN_ERR" >&2; exit 1; fi
     body=$(jq -n --arg c "$(printf '%s' "$FX_OPTIN" | base64 -w0)" '{content: $c}') ;;
   */rules/branches/*) body="$FX_RULES" ;;
@@ -98,6 +102,7 @@ type Fx = {
 	authorsOk?: string;
 	armed?: boolean;
 	disableSticks?: boolean;
+	reviews?: unknown[];
 };
 
 let dir: string;
@@ -135,6 +140,7 @@ async function run(step: string, fx: Fx = {}) {
 			FX_RULES: JSON.stringify(fx.rules ?? []),
 			FX_REPO: JSON.stringify(fx.repo ?? REPO_SETTINGS),
 			FX_DISABLE_STICKS: fx.disableSticks ? "1" : "",
+			FX_REVIEWS: JSON.stringify(fx.reviews ?? []),
 		},
 		stdout: "pipe",
 		stderr: "pipe",
@@ -149,7 +155,16 @@ async function run(step: string, fx: Fx = {}) {
 	const calls = existsSync(join(dir, "calls"))
 		? readFileSync(join(dir, "calls"), "utf8")
 		: "";
-	return { code, outputs, calls, stderr: await new Response(p.stderr).text() };
+	const dismissed = existsSync(join(dir, "dismissed"))
+		? readFileSync(join(dir, "dismissed"), "utf8")
+		: "";
+	return {
+		code,
+		outputs,
+		calls,
+		dismissed,
+		stderr: await new Response(p.stderr).text(),
+	};
 }
 
 describe("Decide auto-merge", () => {
@@ -315,6 +330,75 @@ describe("Verify every commit is Dependabot's", () => {
 				})
 			).outputs.ok,
 		).toBe("false");
+	});
+});
+
+describe("Verify every commit is Dependabot's: extra shapes", () => {
+	// WHY: GitHub signs web-UI, GraphQL and "Update branch" commits as web-flow with a
+	// valid signature, but the author is the acting human. Live forgery shape D.
+	test("rejects a web-flow-signed commit authored by a human", async () => {
+		const human = { ...DEPENDABOT_COMMIT, author: { login: "rc-int" } };
+		const r = await run("Verify every commit is Dependabot's", {
+			commits: [human],
+		});
+		expect(r.outputs.ok).toBe("false");
+	});
+
+	// WHY: an approval of the earlier pure-Dependabot head must not let a human merge
+	// the foreign commit unreviewed.
+	test("dismisses only this bot's APPROVED reviews when a foreign commit appears", async () => {
+		const forged = { ...DEPENDABOT_COMMIT, committer: { login: "mallory" } };
+		const r = await run("Verify every commit is Dependabot's", {
+			commits: [forged],
+			reviews: [
+				{
+					id: 11,
+					user: { login: "valors-release-bot[bot]" },
+					state: "APPROVED",
+				},
+				{
+					id: 12,
+					user: { login: "valors-release-bot[bot]" },
+					state: "DISMISSED",
+				},
+				{ id: 13, user: { login: "someone" }, state: "APPROVED" },
+			],
+		});
+		expect(r.code).toBe(0);
+		expect(r.dismissed.trim().split("\n")).toEqual([
+			"repos/rc-international/carticles/pulls/227/reviews/11/dismissals",
+		]);
+	});
+
+	test("dismisses nothing when every commit is Dependabot's", async () => {
+		const r = await run("Verify every commit is Dependabot's", {
+			reviews: [
+				{
+					id: 11,
+					user: { login: "valors-release-bot[bot]" },
+					state: "APPROVED",
+				},
+			],
+		});
+		expect(r.dismissed).toBe("");
+	});
+});
+
+describe("Decide auto-merge: extra guards", () => {
+	test("listing review / code-review fails the run", async () => {
+		const r = await run("Decide auto-merge", {
+			optin: "Build Check\nreview / code-review\n",
+		});
+		expect(r.code).not.toBe(0);
+		expect(r.outputs.arm).toBeUndefined();
+	});
+
+	// WHY: the PR must not be able to add or edit its own opt-in; the stub serves the
+	// file only for ?ref=main (the base), so reading it from any other ref reads 404.
+	test("reads the opt-in file from the base branch", async () => {
+		const r = await run("Decide auto-merge");
+		expect(r.calls).toContain("dependabot-automerge-checks?ref=main");
+		expect(r.outputs.arm).toBe("true");
 	});
 });
 

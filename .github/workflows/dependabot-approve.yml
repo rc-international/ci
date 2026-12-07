@@ -65,6 +65,8 @@ jobs:
   approve:
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
+    # A hung step must not hold the per-PR queue (cancel-in-progress is off).
+    timeout-minutes: 10
     # One run per PR at a time, never cancelled mid-run: a running job always
     # finishes (and disarms if needed) before the next starts, so a stale run
     # cannot disarm a newer arm. GitHub drops older PENDING runs only, which
@@ -97,6 +99,15 @@ jobs:
                      or .commit.verification.reason != "valid") | .sha[0:7]')
           if [ -n "$foreign" ]; then
             echo "::warning::PR #${PR_NUMBER} has commits that are not Dependabot's (${foreign//$'\n'/ }). No bot approval, no auto-merge; a human reviews and merges."
+            # An earlier approval of the pure-Dependabot head must not carry
+            # over to the foreign commit: dismiss every APPROVED review by
+            # this bot, so a human review is needed again.
+            for id in $(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/reviews" \
+                --jq '.[] | select(.user.login == "valors-release-bot[bot]" and .state == "APPROVED") | .id'); do
+              jq -n '{message: "Dismissed: the PR now has commits that are not Dependabot'\''s."}' \
+                | gh api -X PUT "repos/${REPO}/pulls/${PR_NUMBER}/reviews/${id}/dismissals" --input - --silent
+              echo "::warning::Dismissed bot approval ${id}."
+            done
             echo "ok=false" >> "$GITHUB_OUTPUT"
           else
             echo "ok=true" >> "$GITHUB_OUTPUT"
@@ -118,9 +129,11 @@ jobs:
       - name: Fetch Dependabot metadata
         id: meta
         if: steps.authors.outputs.ok == 'true'
+        # A failure here (e.g. a human reopened the PR, so the actor is not
+        # Dependabot) must not turn the check red in repos that never opted
+        # in: Decide reads an empty update-type as "needs a human".
+        continue-on-error: true
         uses: dependabot/fetch-metadata@v2
-        with:
-          github-token: ${{ steps.app-token.outputs.token }}
 
       - name: Decide auto-merge
         id: decide
@@ -157,7 +170,7 @@ jobs:
             if .protected and (.protection.required_status_checks | not)
             then error("protection details not visible")
             else (.protection.required_status_checks.contexts // [])[] end')
-          ruleset=$(gh api "repos/${REPO}/rules/branches/${BASE}" --jq '.[]
+          ruleset=$(gh api --paginate "repos/${REPO}/rules/branches/${BASE}" --jq '.[]
             | select(.type == "required_status_checks") | .parameters.required_status_checks[].context')
           required=$(printf '%s\n%s\n' "$classic" "$ruleset" | awk 'NF' | sort -u)
           # Set difference listed - required; awk needs no sorted input (comm
