@@ -376,7 +376,7 @@ describe("Verify every commit is Dependabot's: extra shapes", () => {
 	// WHY: the commits endpoint lists at most 250; an unchecked tail must not pass.
 	test("rejects a PR with more commits than the API lists, even if all listed pass", async () => {
 		const r = await run("Verify every commit is Dependabot's", {
-			prCommits: 251,
+			commits: Array(250).fill(DEPENDABOT_COMMIT),
 		});
 		expect(r.outputs.ok).toBe("false");
 	});
