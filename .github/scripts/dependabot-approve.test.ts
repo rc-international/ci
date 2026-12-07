@@ -51,7 +51,7 @@ done
 case "$ep" in
   */commits) body="$FX_COMMITS" ;;
   */reviews/*/dismissals) echo "$ep" >> "$OUT/dismissed"; exit 0 ;;
-  */reviews) body="$FX_REVIEWS" ;;
+  */reviews) [ -n "$FX_REVIEWS_ERR" ] && { echo "gh: Server Error (HTTP 500)" >&2; exit 1; }; body="$FX_REVIEWS" ;;
   */pulls/[0-9]*) body='{"commits": '"$FX_PR_COMMITS"'}' ;;
   */contents/.github/dependabot-automerge-checks?ref=main) ;&
   */contents/.github/dependabot-automerge-checks*)
@@ -105,6 +105,7 @@ type Fx = {
 	disableSticks?: boolean;
 	reviews?: unknown[];
 	prCommits?: number;
+	reviewsErr?: boolean;
 };
 
 let dir: string;
@@ -143,6 +144,7 @@ async function run(step: string, fx: Fx = {}) {
 			FX_REPO: JSON.stringify(fx.repo ?? REPO_SETTINGS),
 			FX_DISABLE_STICKS: fx.disableSticks ? "1" : "",
 			FX_REVIEWS: JSON.stringify(fx.reviews ?? []),
+			FX_REVIEWS_ERR: fx.reviewsErr ? "1" : "",
 			FX_PR_COMMITS: String(fx.prCommits ?? 1),
 		},
 		stdout: "pipe",
@@ -258,10 +260,10 @@ describe("Decide auto-merge", () => {
 		).toBe("false");
 	});
 
-	test('hidden protection details fail the run instead of reading as "no checks"', async () => {
+	// WHY: an under-read of required checks may only block an arm, never allow one.
+	test("hidden or absent classic status checks do not arm and do not fail the run", async () => {
 		const r = await run("Decide auto-merge", { branch: { protected: true } });
-		expect(r.code).not.toBe(0);
-		expect(r.outputs.arm).toBeUndefined();
+		expect(r).toMatchObject({ code: 0, outputs: { arm: "false" } });
 	});
 
 	test("checks required by a ruleset count", async () => {
@@ -390,6 +392,36 @@ describe("Verify every commit is Dependabot's: extra shapes", () => {
 		expect(r.outputs.ok).toBe("false");
 	});
 
+	// WHY: an out-of-order older event must not undo a newer head's valid approval.
+	test("a stale run (listed head is not the event head) dismisses nothing", async () => {
+		const newer = { ...DEPENDABOT_COMMIT, sha: "b".repeat(40) };
+		const r = await run("Verify every commit is Dependabot's", {
+			commits: [DEPENDABOT_COMMIT, newer],
+			reviews: [
+				{
+					id: 11,
+					user: { login: "valors-release-bot[bot]" },
+					state: "APPROVED",
+				},
+			],
+		});
+		expect(r).toMatchObject({
+			code: 0,
+			outputs: { ok: "false", stale: "true" },
+		});
+		expect(r.dismissed).toBe("");
+	});
+
+	// WHY: a failed review lookup must not leave old bot approvals on a foreign commit.
+	test("fails the step when the review list cannot be read", async () => {
+		const forged = { ...DEPENDABOT_COMMIT, committer: { login: "mallory" } };
+		const r = await run("Verify every commit is Dependabot's", {
+			commits: [forged],
+			reviewsErr: true,
+		});
+		expect(r.code).not.toBe(0);
+	});
+
 	test("dismisses nothing when every commit is Dependabot's", async () => {
 		const r = await run("Verify every commit is Dependabot's", {
 			reviews: [
@@ -419,6 +451,19 @@ describe("Decide auto-merge: extra guards", () => {
 		const r = await run("Decide auto-merge");
 		expect(r.calls).toContain("dependabot-automerge-checks?ref=main");
 		expect(r.outputs.arm).toBe("true");
+	});
+});
+
+describe("Disarm wiring", () => {
+	// WHY: a stale run must not disarm the arm a newer head's run set.
+	test("the disarm step does not run for a stale, successful run", () => {
+		const wf = Bun.YAML.parse(readFileSync(WORKFLOW, "utf8")) as {
+			jobs: Record<string, { steps: { name: string; if?: string }[] }>;
+		};
+		const cond =
+			wf.jobs.approve.steps.find((s) => s.name === "Disarm auto-merge")?.if ??
+			"";
+		expect(cond).toContain("steps.authors.outputs.stale != 'true'");
 	});
 });
 
