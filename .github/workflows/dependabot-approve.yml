@@ -20,7 +20,9 @@
 # step failure after the app token exists, DISARMS it (a later push must never
 # inherit an earlier arm). If the token itself cannot be created, the job fails
 # without disarming; its required check then fails on that head, so GitHub
-# cannot merge it, and a re-run disarms:
+# cannot merge it. A re-run decides again (it re-arms if the PR is still
+# eligible, else disarms). An operator can always turn it off by hand:
+# `gh pr merge <n> --repo <owner/repo> --disable-auto`. Conditions:
 #   1. every PR commit is authored by dependabot[bot], committed by web-flow,
 #      with a valid signature (a human push must not ride the bot approval);
 #      the APPROVE review is also posted only then, pinned to the head SHA;
@@ -30,7 +32,13 @@
 #      requires every listed check. Every merge must go through tests; the
 #      review checks skip Dependabot PRs, so they cannot be listed. Add the
 #      file only after confirming those checks really run on Dependabot PRs
-#      (no `paths:` filter, no job `if:` that skips them). Opt in only where
+#      (no `paths:` filter, no job `if:` that skips them). The CALLER job
+#      must have no author `if:` (only `github.event_name ==
+#      'pull_request_target'`): this workflow's own job `if:` then reports
+#      `dependabot-approve / approve` as skipped (= passing) on human PRs. A
+#      caller-level author `if:` reports only `dependabot-approve`, and the
+#      required check would block every human PR (UNVERIFIED live; ci#62).
+#      Opt in only where
 #      "require branches to be up to date" (strict) is off and no merge queue
 #      runs (this check never reports on merge_group, so a queue would wait
 #      forever): under strict, armed PRs stall BEHIND (nothing merges untested),
@@ -105,6 +113,11 @@ jobs:
           # must not pass. Dependabot PRs have one commit.
           total=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.commits')
           if [ "$total" -gt 250 ]; then foreign="${foreign} (${total} commits, over the 250 the API lists)"; fi
+          # The approval is pinned to HEAD_SHA, so the list just checked must
+          # end at HEAD_SHA. If a push or force-push raced this run, do not
+          # approve here; the run for the new head decides.
+          last=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/commits" --jq '.[].sha' | tail -n 1)
+          if [ "$last" != "$HEAD_SHA" ]; then foreign="${foreign} (head moved: listed ${last:0:7}, event ${HEAD_SHA:0:7})"; fi
           if [ -n "$foreign" ]; then
             echo "::warning::PR #${PR_NUMBER} has commits that are not Dependabot's (${foreign//$'\n'/ }). No bot approval, no auto-merge; a human reviews and merges."
             # An earlier approval of the pure-Dependabot head must not carry

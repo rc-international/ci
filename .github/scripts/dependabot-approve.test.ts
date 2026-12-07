@@ -381,6 +381,15 @@ describe("Verify every commit is Dependabot's: extra shapes", () => {
 		expect(r.outputs.ok).toBe("false");
 	});
 
+	// WHY: the approval is pinned to HEAD_SHA; commits checked must end at that head.
+	test("does not approve when the listed commits end at a different head", async () => {
+		const newer = { ...DEPENDABOT_COMMIT, sha: "b".repeat(40) };
+		const r = await run("Verify every commit is Dependabot's", {
+			commits: [DEPENDABOT_COMMIT, newer],
+		});
+		expect(r.outputs.ok).toBe("false");
+	});
+
 	test("dismisses nothing when every commit is Dependabot's", async () => {
 		const r = await run("Verify every commit is Dependabot's", {
 			reviews: [
