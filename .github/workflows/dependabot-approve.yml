@@ -16,12 +16,14 @@
 # Then enables auto-merge, so approved Dependabot PRs stop piling up unmerged
 # (carticles had 6 approved, green, unmerged bumps; the oldest 40 days old).
 # GitHub merges only after every required check passes on the pinned head.
-# Auto-merge is ARMED only when ALL of these hold; every other outcome, and any
-# step failure after the app token exists, DISARMS it (a later push must never
-# inherit an earlier arm). If the token itself cannot be created, the job fails
-# without disarming; its required check then fails on that head, so GitHub
-# cannot merge it. A re-run decides again (it re-arms if the PR is still
-# eligible, else disarms). An operator can always turn it off by hand:
+# Auto-merge is ARMED only when ALL of these hold. On every other outcome, and
+# on any step failure after the app token exists, the job ATTEMPTS to disarm
+# it and reads the result back (a later push must never inherit an earlier
+# arm). If that cleanup fails (token not created, or gh pr view / --disable-auto
+# errors), an earlier arm can remain, but the job fails: its required check is
+# red on that head, so GitHub cannot merge it. A re-run decides again (it
+# re-arms if the PR is still eligible, else disarms). An operator can always
+# turn it off by hand:
 # `gh pr merge <n> --repo <owner/repo> --disable-auto`. Conditions:
 #   1. every PR commit is authored by dependabot[bot], committed by web-flow,
 #      with a valid signature (a human push must not ride the bot approval);
@@ -37,7 +39,10 @@
 #      'pull_request_target'`): this workflow's own job `if:` then reports
 #      `dependabot-approve / approve` as skipped (= passing) on human PRs. A
 #      caller-level author `if:` reports only `dependabot-approve`, and the
-#      required check would block every human PR (UNVERIFIED live; ci#62).
+#      required check would block every human PR. VERIFIED 2026-12-07: human
+#      PR carticles#267 (current caller) shows only `dependabot-approve`;
+#      probe rc-int/ci-check-name-probe#1 (event-only caller) shows
+#      `dependabot-approve / approve` skipped. Change the caller first (ci#62).
 #      Opt in only where
 #      "require branches to be up to date" (strict) is off and no merge queue
 #      runs (this check never reports on merge_group, so a queue would wait
@@ -233,9 +238,9 @@ jobs:
         run: gh pr merge "$PR_NUMBER" --repo "$REPO" --auto "$METHOD" --match-head-commit "$HEAD_SHA"
 
       # Runs when the decision was "no", or a step failed, or the run was
-      # cancelled by hand, so a later
-      # push never inherits an arm from an earlier run. The read-back makes a
-      # failed disarm fail the job instead of passing silently.
+      # cancelled by hand: it attempts to disarm, so a later push does not
+      # inherit an arm from an earlier run. The read-back makes a failed
+      # disarm fail the job (required check red) instead of passing silently.
       - name: Disarm auto-merge
         if: (failure() || cancelled() || steps.decide.outputs.arm != 'true') && steps.app-token.outputs.token != ''
         env:
