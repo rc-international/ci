@@ -52,6 +52,7 @@ case "$ep" in
   */commits) body="$FX_COMMITS" ;;
   */reviews/*/dismissals) echo "$ep" >> "$OUT/dismissed"; exit 0 ;;
   */reviews) body="$FX_REVIEWS" ;;
+  */pulls/[0-9]*) body='{"commits": '"$FX_PR_COMMITS"'}' ;;
   */contents/.github/dependabot-automerge-checks?ref=main) ;&
   */contents/.github/dependabot-automerge-checks*)
     case "$ep" in *"?ref=main") ;; *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
@@ -103,6 +104,7 @@ type Fx = {
 	armed?: boolean;
 	disableSticks?: boolean;
 	reviews?: unknown[];
+	prCommits?: number;
 };
 
 let dir: string;
@@ -141,6 +143,7 @@ async function run(step: string, fx: Fx = {}) {
 			FX_REPO: JSON.stringify(fx.repo ?? REPO_SETTINGS),
 			FX_DISABLE_STICKS: fx.disableSticks ? "1" : "",
 			FX_REVIEWS: JSON.stringify(fx.reviews ?? []),
+			FX_PR_COMMITS: String(fx.prCommits ?? 1),
 		},
 		stdout: "pipe",
 		stderr: "pipe",
@@ -368,6 +371,14 @@ describe("Verify every commit is Dependabot's: extra shapes", () => {
 		expect(r.dismissed.trim().split("\n")).toEqual([
 			"repos/rc-international/carticles/pulls/227/reviews/11/dismissals",
 		]);
+	});
+
+	// WHY: the commits endpoint lists at most 250; an unchecked tail must not pass.
+	test("rejects a PR with more commits than the API lists, even if all listed pass", async () => {
+		const r = await run("Verify every commit is Dependabot's", {
+			prCommits: 251,
+		});
+		expect(r.outputs.ok).toBe("false");
 	});
 
 	test("dismisses nothing when every commit is Dependabot's", async () => {

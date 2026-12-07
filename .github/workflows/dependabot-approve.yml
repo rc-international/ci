@@ -17,7 +17,10 @@
 # (carticles had 6 approved, green, unmerged bumps; the oldest 40 days old).
 # GitHub merges only after every required check passes on the pinned head.
 # Auto-merge is ARMED only when ALL of these hold; every other outcome, and any
-# step failure, DISARMS it (a later push must never inherit an earlier arm):
+# step failure after the app token exists, DISARMS it (a later push must never
+# inherit an earlier arm). If the token itself cannot be created, the job fails
+# without disarming; its required check then fails on that head, so GitHub
+# cannot merge it, and a re-run disarms:
 #   1. every PR commit is authored by dependabot[bot], committed by web-flow,
 #      with a valid signature (a human push must not ride the bot approval);
 #      the APPROVE review is also posted only then, pinned to the head SHA;
@@ -28,8 +31,9 @@
 #      review checks skip Dependabot PRs, so they cannot be listed. Add the
 #      file only after confirming those checks really run on Dependabot PRs
 #      (no `paths:` filter, no job `if:` that skips them). Opt in only where
-#      "require branches to be up to date" (strict) is off or a merge queue
-#      runs: under strict, armed PRs stall BEHIND (nothing merges untested),
+#      "require branches to be up to date" (strict) is off and no merge queue
+#      runs (this check never reports on merge_group, so a queue would wait
+#      forever): under strict, armed PRs stall BEHIND (nothing merges untested),
 #      and the app token cannot read the strict flag to warn about it:
 #      GET repos/{o}/{r}/branches/{b} returns required_status_checks with only
 #      checks, contexts, enforcement_level (seen 2026-12-01, also on strict
@@ -97,6 +101,10 @@ jobs:
           foreign=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/commits" --jq '.[]
             | select(.author.login != "dependabot[bot]" or .committer.login != "web-flow"
                      or .commit.verification.reason != "valid") | .sha[0:7]')
+          # The commits endpoint lists at most 250 commits; an unchecked tail
+          # must not pass. Dependabot PRs have one commit.
+          total=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.commits')
+          if [ "$total" -gt 250 ]; then foreign="${foreign} (${total} commits, over the 250 the API lists)"; fi
           if [ -n "$foreign" ]; then
             echo "::warning::PR #${PR_NUMBER} has commits that are not Dependabot's (${foreign//$'\n'/ }). No bot approval, no auto-merge; a human reviews and merges."
             # An earlier approval of the pure-Dependabot head must not carry
@@ -155,11 +163,13 @@ jobs:
           # cannot add or edit it for itself).
           if ! listed=$(gh api "repos/${REPO}/contents/.github/dependabot-automerge-checks?ref=${BASE}" \
                 --jq '.content' 2>/tmp/optin.err | base64 -d | sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF' | sort -u); then
-            grep -q 'HTTP 404' /tmp/optin.err && off "no .github/dependabot-automerge-checks on ${BASE} (repo not opted in)"
+            if grep -q 'HTTP 404' /tmp/optin.err; then
+              off "no .github/dependabot-automerge-checks on ${BASE} (repo not opted in)"
+            fi
             echo "::error::Cannot read .github/dependabot-automerge-checks: $(cat /tmp/optin.err)"; exit 1
           fi
           [ -n "$listed" ] || off ".github/dependabot-automerge-checks lists no checks"
-          if printf '%s\n' "$listed" | grep -qxE 'review / code-review|CodeRabbit'; then
+          if grep -qxE 'review / code-review|CodeRabbit' <<< "$listed"; then
             echo "::error::.github/dependabot-automerge-checks lists a review check; those skip Dependabot PRs and prove nothing."; exit 1
           fi
 
@@ -181,8 +191,9 @@ jobs:
           # A push onto an armed PR must not merge before this job re-checks
           # the new head and disarms. Requiring this job's own check makes
           # GitHub wait for it on every head (skipped on human PRs = passes).
-          grep -qxF 'dependabot-approve / approve' <<< "$required" \
-            || off "'dependabot-approve / approve' is not a required check on ${BASE}, so a push could merge before the re-check"
+          if ! grep -qxF 'dependabot-approve / approve' <<< "$required"; then
+            off "'dependabot-approve / approve' is not a required check on ${BASE}, so a push could merge before the re-check"
+          fi
 
           settings=$(gh api "repos/${REPO}" --jq '"\(.allow_auto_merge) \(.allow_rebase_merge) \(.allow_merge_commit)"')
           read -r auto rebase mergecommit <<< "$settings"
