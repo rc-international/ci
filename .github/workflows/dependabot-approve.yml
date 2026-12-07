@@ -39,11 +39,12 @@
 #      job's check), so a push onto an armed PR waits for the re-check that
 #      disarms it instead of racing it;
 #   5. the repo has "Allow auto-merge" on.
-# Forged-author risk (UNVERIFIED, issue ci#58): per GitHub docs, a commit a
-# user makes with author dependabot[bot] fails check 1. The contents API sets
-# the committer to the user, raw git-data commits are unsigned, GraphQL
-# createCommitOnBranch cannot set the author, and a locally signed commit has
-# the signer as committer. Prove this on a scratch repo before any opt-in.
+# Forged-author risk, VERIFIED 2026-12-07 (ci#58, PR #60 body): six forged
+# commits with Dependabot's author email, by a write-access user, all fail
+# check 1: contents API (committer = user or dependabot, unsigned), git-data
+# API (unsigned), SSH-signed locally (committer = signer, key not Dependabot's),
+# and GraphQL createCommitOnBranch (web-flow signed, but author = the user).
+# Only GitHub signs as web-flow, and then the author is the acting user.
 # A merge made with the app token triggers push-to-main workflows (deploys).
 
 name: Dependabot Auto-Approve
