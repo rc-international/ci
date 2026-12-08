@@ -40,7 +40,9 @@ jobs:
       comment_is_pr: ${{ 'true' }}
       pr_number: ${{ github.event.issue.number }}
   dependabot-approve:
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.user.login == 'dependabot[bot]'
+    # Event only: the reusable job skips non-Dependabot PRs itself, so human
+    # PRs report `dependabot-approve / approve` as skipped (ci#62).
+    if: github.event_name == 'pull_request_target'
     uses: ./.github/workflows/dependabot-approve.yml
     secrets: inherit
   # `approved <sha>` comment on a PR the bot itself opened (the wilco -> ci sync

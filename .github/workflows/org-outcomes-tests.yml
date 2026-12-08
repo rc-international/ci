@@ -17,6 +17,7 @@ on:
       - .github/scripts/org-outcomes.test.ts
       - .github/scripts/code-review-wiring.test.ts
       - .github/workflows/dependabot-approve.yml
+      - .github/workflows/self-code-review.yml
       - .github/scripts/dependabot-approve.test.ts
       - package.json
       - bun.lock
