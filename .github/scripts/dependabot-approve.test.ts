@@ -454,6 +454,32 @@ describe("Decide auto-merge: extra guards", () => {
 	});
 });
 
+// WHY: callers filter on the event only (ci#62), so the reusable job's own `if` is the
+// only guard that keeps the org app key and the APPROVE off human and fork PRs.
+describe("Job gate", () => {
+	type Wf = { jobs: Record<string, { if?: string }> };
+	const wf = Bun.YAML.parse(readFileSync(WORKFLOW, "utf8")) as Wf;
+
+	test("has exactly one job, gated on the PR author being Dependabot", () => {
+		expect(Object.keys(wf.jobs)).toEqual(["approve"]);
+		expect(wf.jobs.approve.if).toBe(
+			"github.event.pull_request.user.login == 'dependabot[bot]'",
+		);
+	});
+
+	test("this repo's own caller filters on the event only", () => {
+		const self = Bun.YAML.parse(
+			readFileSync(
+				join(import.meta.dir, "../workflows/self-code-review.yml"),
+				"utf8",
+			),
+		) as Wf;
+		expect(self.jobs["dependabot-approve"].if).toBe(
+			"github.event_name == 'pull_request_target'",
+		);
+	});
+});
+
 describe("Disarm wiring", () => {
 	// WHY: a stale run must not disarm the arm a newer head's run set.
 	test("the disarm step does not run for a stale, successful run", () => {

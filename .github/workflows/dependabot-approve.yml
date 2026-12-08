@@ -80,6 +80,10 @@ permissions:
 
 jobs:
   approve:
+    # LOAD-BEARING: callers filter on the event only (wilco template,
+    # rc-international/ci#62), so this `if` is the ONLY thing that keeps the
+    # org app key and the APPROVE away from non-Dependabot and fork PRs. Keep
+    # it, and keep this the only job. Pinned by dependabot-approve.test.ts.
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     # A hung step must not hold the per-PR queue (cancel-in-progress is off).
