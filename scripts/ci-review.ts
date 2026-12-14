@@ -104,6 +104,16 @@ const FALLBACK_MODEL = process.env.CI_REVIEW_FALLBACK_MODEL ?? 'deepseek-ai/Deep
 // Overload retries on a model that has a fallback behind it. One short wait,
 // then switch: waiting longer on an overloaded primary is what failed on #802.
 const OVERLOAD_RETRIES_BEFORE_FALLBACK = 1
+// Output budget. 16,384 tokens ran out on large diffs: both models stopped at
+// ~55-66K chars of findings JSON with finish_reason=length (third-umpire-v2#418,
+// valors-mobile#1014, valors-admin#374, wilco#1383; wilco#1441).
+const REVIEW_MAX_TOKENS = 16_384
+// After a truncation only the fallback (DeepSeek-V4-Pro, ~170 tok/s, max output
+// 393,216) runs with this budget, once. GLM-5.2 is not retried: at ~62 tok/s a
+// 32K reply takes ~8.8 min, close to CI_TIMEOUT_MS.
+const LENGTH_RETRY_MAX_TOKENS = 32_768
+// Cap on findings per CI review, so the reply fits the output budget.
+const MAX_FINDINGS = 20
 
 function isOverload(errMessage: string): boolean {
   return /\b(429|503)\b|engine_overloaded/.test(errMessage)
@@ -165,6 +175,11 @@ const DOC_EXTENSIONS = new Set([
 interface ReviewResult {
   findings: ReviewFinding[]
   apiError: boolean
+  /**
+   * Set with apiError when every model attempt stopped at max_tokens
+   * (finish_reason=length). The API was reachable; the reply did not fit.
+   */
+  truncated?: boolean
   /** Model that produced the findings (set when apiError is false). */
   model?: string
 }
@@ -275,7 +290,9 @@ function buildFileContext(changedFiles: string[], fullContents?: Map<string, str
 
 // ── Review model API call ──────────────────────────────────────────────────────
 
-const REVIEW_PROMPT = buildReviewPrompt()
+const REVIEW_PROMPT = `${buildReviewPrompt()}
+
+Report at most ${MAX_FINDINGS} findings. If you find more, keep the ${MAX_FINDINGS} most severe (critical, then high, then medium, then needs-verification, then low) and drop the rest.`
 
 function buildUserMessage(
   diff: string,
@@ -357,27 +374,54 @@ async function callReviewModel(
 ): Promise<ReviewResult> {
   const models = opts.models ?? reviewModels(REVIEW_MODEL, FALLBACK_MODEL)
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  // True while every model so far stopped at max_tokens.
+  let allTruncated = true
   for (const [i, model] of models.entries()) {
     const hasFallback = i < models.length - 1
-    const result = await callOneModel(
-      apiKey,
-      model,
-      diff,
-      fileContext,
-      prBody,
-      hasFallback,
-      sleep,
-      opts.rebuttalContext ?? ''
-    )
+    const call = (maxTokens: number) =>
+      callOneModel(
+        apiKey,
+        model,
+        diff,
+        fileContext,
+        prBody,
+        hasFallback,
+        sleep,
+        opts.rebuttalContext ?? '',
+        maxTokens
+      )
+    // A fallback that runs after a truncation starts with the larger budget.
+    const sawTruncation = i > 0 && allTruncated
+    let budget = sawTruncation ? LENGTH_RETRY_MAX_TOKENS : REVIEW_MAX_TOKENS
+    let result = await call(budget)
+    // Only the fallback gets a larger-budget retry (the primary is too slow).
+    if (result.truncated && i > 0 && budget < LENGTH_RETRY_MAX_TOKENS) {
+      budget = LENGTH_RETRY_MAX_TOKENS
+      console.warn(`[ci-review] ${model} truncated — retrying once with max_tokens ${budget}.`)
+      result = await call(budget)
+    }
     if (!result.apiError) {
       if (i > 0) console.warn(`[ci-review] Review served by fallback model ${model}.`)
       return result
     }
+    if (!result.truncated) allTruncated = false
     if (hasFallback) {
-      console.warn(`[ci-review] ${model} unavailable — switching to fallback ${models[i + 1]}.`)
+      const why = result.truncated ? 'truncated at max_tokens' : 'unavailable'
+      console.warn(`[ci-review] ${model} ${why} — switching to fallback ${models[i + 1]}.`)
     }
   }
-  return { findings: [], apiError: true }
+  return { findings: [], apiError: true, truncated: allTruncated }
+}
+
+/**
+ * Body of the COMMENT review posted when no model produced a review.
+ * "API unavailable" is reserved for reachability failures (5xx, network, auth).
+ */
+function skipNoticeBody(result: Pick<ReviewResult, 'truncated'>): string {
+  const reason = result.truncated
+    ? "review too large for the model's output limit. Every model attempt stopped at max_tokens. Splitting the PR into smaller PRs lets the bot review it."
+    : 'API unavailable.'
+  return `## Automated Code Review\n\nAutomated review skipped -- ${reason}\n\nAn rc-int member can comment \`${APPROVAL_COMMENT}\` to manually approve this PR.`
 }
 
 async function callOneModel(
@@ -388,7 +432,8 @@ async function callOneModel(
   prBody: string,
   hasFallback: boolean,
   sleep: (ms: number) => Promise<void>,
-  rebuttalContext = ''
+  rebuttalContext = '',
+  maxTokens = REVIEW_MAX_TOKENS
 ): Promise<ReviewResult> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -408,7 +453,7 @@ async function callOneModel(
           ],
           temperature: REVIEW_TEMPERATURE,
           seed: REVIEW_SEED,
-          max_tokens: 16384,
+          max_tokens: maxTokens,
           reasoning_effort: CI_REVIEW_REASONING,
           response_format: { type: 'json_object' },
         },
@@ -448,7 +493,11 @@ async function callOneModel(
       } else {
         console.error(`[ci-review] ${model} review API error:`, e?.message || err)
       }
-      const delay = retryDelayMs(attempt + 1, String(e?.message ?? err), hasFallback)
+      const message = String(e?.message ?? err)
+      if (message.includes('finish_reason=length')) {
+        return { findings: [], apiError: true, truncated: true }
+      }
+      const delay = retryDelayMs(attempt + 1, message, hasFallback)
       if (delay === null) return { findings: [], apiError: true }
       console.log(`[ci-review] Retrying ${model} in ${delay / 1000}s (attempt ${attempt + 2})...`)
       await sleep(delay)
@@ -1480,7 +1529,11 @@ async function main(): Promise<void> {
   })
 
   if (result.apiError) {
-    console.warn('[ci-review] review API failed. Posting skip notice.')
+    console.warn(
+      result.truncated
+        ? '[ci-review] review truncated at max_tokens on every attempt. Posting too-large notice.'
+        : '[ci-review] review API failed. Posting skip notice.'
+    )
     // The author guard and PR-body section check are deterministic and must
     // still block even when the LLM review couldn't run. A missing required
     // section is a fact established without the model, so an unrelated API
@@ -1498,12 +1551,7 @@ async function main(): Promise<void> {
       )
       process.exit(0)
     }
-    await postPrReview(
-      prNumber,
-      repo,
-      'COMMENT',
-      `## Automated Code Review\n\nAutomated review skipped -- API unavailable.\n\nAn rc-int member can comment \`${APPROVAL_COMMENT}\` to manually approve this PR.`
-    )
+    await postPrReview(prNumber, repo, 'COMMENT', skipNoticeBody(result))
     process.exit(0) // Don't fail the workflow on API issues
   }
 
@@ -1600,6 +1648,10 @@ export {
   getPrCommitFullMessages,
   deterministicEvent,
   CI_TIMEOUT_MS,
+  skipNoticeBody,
+  REVIEW_MAX_TOKENS,
+  LENGTH_RETRY_MAX_TOKENS,
+  MAX_FINDINGS,
   type ReviewResult,
   type DiffInfo,
   type FormatOptions,

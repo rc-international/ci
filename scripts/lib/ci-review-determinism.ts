@@ -490,6 +490,8 @@ export function decideCache(
 export interface ModelOutcome {
   findings: ReviewFinding[]
   apiError: boolean
+  /** With apiError: every model attempt stopped at max_tokens (not an outage). */
+  truncated?: boolean
   model?: string
 }
 
