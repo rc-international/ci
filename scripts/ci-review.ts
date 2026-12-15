@@ -60,6 +60,7 @@ import {
   type ReviewFinding,
   triageTag,
 } from './lib/review-prompt.js'
+import { applyTriage, resolveTriageMaxImpact, resolveTriageMin } from './lib/review-triage.js'
 import { checkSessionTrailers, isPrCommit, type PrCommit } from './lib/session-trailer-guard.js'
 import { streamChatCompletion } from './lib/stream-chat.js'
 
@@ -582,6 +583,26 @@ function deterministicEvent<T extends 'APPROVE' | 'COMMENT'>(
 }
 
 /**
+ * L×I triage of MODEL findings, with the pre-push gate's helper and knobs
+ * (wilco#1445). A blocking finding with likelihood x impact below
+ * PREPUSH_REVIEW_TRIAGE_MIN (default 12) becomes advisory: it is still posted,
+ * in its own non-blocking section, but cannot REQUEST_CHANGES. Never demoted:
+ * critical, the security and data-integrity categories, impact >=
+ * PREPUSH_REVIEW_TRIAGE_MAX_IMPACT (default 8), or a finding with no valid score.
+ * Deterministic findings carry no score and are not triaged.
+ */
+function triageModelFindings(findings: ReviewFinding[]): {
+  findings: ReviewFinding[]
+  advisory: ReviewFinding[]
+  min: number
+} {
+  const min = resolveTriageMin(process.env.PREPUSH_REVIEW_TRIAGE_MIN)
+  const maxImpact = resolveTriageMaxImpact(process.env.PREPUSH_REVIEW_TRIAGE_MAX_IMPACT)
+  const triaged = applyTriage(findings, { min, maxImpact })
+  return { findings: triaged.findings, advisory: triaged.demoted, min }
+}
+
+/**
  * Event + body for a completed model review. A review served by the FALLBACK model
  * is advisory: its model findings are listed but cannot REQUEST_CHANGES (COMMENT
  * instead), and it carries no cache marker so the next run asks the primary model
@@ -600,10 +621,17 @@ function composeReview(input: {
   wasTruncated: boolean
   fileCount: number
   impactScore?: ImpactScore
-}): { event: 'REQUEST_CHANGES' | 'COMMENT' | 'APPROVE'; body: string; failCheck: boolean } {
+}): {
+  event: 'REQUEST_CHANGES' | 'COMMENT' | 'APPROVE'
+  body: string
+  failCheck: boolean
+  advisoryCount: number
+} {
   const fallbackModel =
     input.servedModel && input.servedModel !== REVIEW_MODEL ? input.servedModel : undefined
-  const findings = [...input.deterministic, ...input.model]
+  const triage = triageModelFindings(input.model)
+  const model = triage.findings
+  const findings = [...input.deterministic, ...model]
   let event = reviewEvent(findings)
   // A fallback review never APPROVEs either: a weaker model's clean pass must not
   // replace a prior primary CHANGES_REQUESTED on GitHub.
@@ -616,12 +644,13 @@ function composeReview(input: {
     impactScore: input.impactScore,
     fallbackModel,
     cacheMarker: fallbackModel ? null : input.cacheMarker,
+    advisory: { findings: triage.advisory, min: triage.min },
   })
   // Branch protection needs an approving review; a fallback COMMENT cannot supply
   // one, so with blocking-grade LLM findings the PR would stall silently. Turn the
   // code-review check red so the author sees it (zero findings stays green).
-  const failCheck = Boolean(fallbackModel) && reviewEvent(input.model) === 'REQUEST_CHANGES'
-  return { event, body, failCheck }
+  const failCheck = Boolean(fallbackModel) && reviewEvent(model) === 'REQUEST_CHANGES'
+  return { event, body, failCheck, advisoryCount: triage.advisory.length }
 }
 
 interface FormatOptions {
@@ -632,6 +661,8 @@ interface FormatOptions {
   fallbackModel?: string
   /** Hidden verdict-cache marker (see encodeCacheMarker); appended last. */
   cacheMarker?: string | null
+  /** Triage-demoted findings (members of the findings list) and the L×I threshold. */
+  advisory?: { findings: ReviewFinding[]; min: number }
 }
 
 const GITHUB_BODY_LIMIT = 65_000 // GitHub's hard cap is 65,536; keep headroom.
@@ -639,7 +670,9 @@ const GITHUB_BODY_LIMIT = 65_000 // GitHub's hard cap is 65,536; keep headroom.
 function formatReviewBody(rawFindings: ReviewFinding[], opts: FormatOptions): string {
   // Model/PR text must never open or close an HTML comment: a quoted cache
   // marker would otherwise be readable as a verdict.
-  const findings = rawFindings.map(sanitizeFindingForBody)
+  const advisorySet = new Set(opts.advisory?.findings ?? [])
+  const findings = rawFindings.filter((f) => !advisorySet.has(f)).map(sanitizeFindingForBody)
+  const advisory = rawFindings.filter((f) => advisorySet.has(f)).map(sanitizeFindingForBody)
   const lines: string[] = []
   const finish = (): string => {
     const body = lines.join('\n')
@@ -676,7 +709,7 @@ function formatReviewBody(rawFindings: ReviewFinding[], opts: FormatOptions): st
     lines.push('')
   }
 
-  if (findings.length === 0) {
+  if (findings.length === 0 && advisory.length === 0) {
     lines.push('Code review passed -- no issues found.')
     if (opts.impactScore) {
       lines.push('')
@@ -699,8 +732,9 @@ function formatReviewBody(rawFindings: ReviewFinding[], opts: FormatOptions): st
 
   const nvCount = counts['needs-verification']
   const nvSuffix = nvCount > 0 ? ` | Needs-verification: ${nvCount}` : ''
+  const advisorySuffix = advisory.length > 0 ? ` | Advisory (non-blocking): ${advisory.length}` : ''
   lines.push(
-    `**Summary:** Critical: ${counts.critical} | High: ${counts.high} | Medium: ${counts.medium} | Low: ${counts.low}${nvSuffix}`
+    `**Summary:** Critical: ${counts.critical} | High: ${counts.high} | Medium: ${counts.medium} | Low: ${counts.low}${nvSuffix}${advisorySuffix}`
   )
   lines.push('')
 
@@ -724,7 +758,26 @@ function formatReviewBody(rawFindings: ReviewFinding[], opts: FormatOptions): st
     lines.push('')
 
     for (const f of sevFindings) {
-      // L×I is display-only: CI blocking is unchanged by triage.
+      const tag = triageTag(f)
+      lines.push(
+        `- **${f.file}** (${f.line_range || '?'}): ${tag ? `${tag} ` : ''}${f.description}`
+      )
+      if (f.suggested_fix) {
+        lines.push(`  - Fix: ${f.suggested_fix}`)
+      }
+    }
+    lines.push('')
+  }
+
+  if (advisory.length > 0) {
+    const min = opts.advisory?.min ?? 0
+    lines.push(`### Advisory: non-blocking (L×I below ${min})`)
+    lines.push('')
+    lines.push(
+      `> These were raised as blocking, but likelihood × impact is below ${min}, so they do not block this PR. Critical, security and data-integrity findings never become advisory.`
+    )
+    lines.push('')
+    for (const f of advisory) {
       const tag = triageTag(f)
       lines.push(
         `- **${f.file}** (${f.line_range || '?'}): ${tag ? `${tag} ` : ''}${f.description}`
@@ -1576,7 +1629,7 @@ async function main(): Promise<void> {
     console.warn(`[ci-review] Impact score computation failed: ${(err as Error)?.message || err}`)
   }
 
-  const { event, body, failCheck } = composeReview({
+  const { event, body, failCheck, advisoryCount } = composeReview({
     deterministic: deterministicFindings,
     model: result.findings,
     servedModel: result.model,
@@ -1586,6 +1639,11 @@ async function main(): Promise<void> {
     impactScore,
   })
 
+  if (advisoryCount > 0) {
+    console.log(
+      `[ci-review] Triage: ${advisoryCount} model finding(s) below the L×I threshold are advisory.`
+    )
+  }
   await postPrReview(prNumber, repo, event, body)
   if (failCheck) {
     console.error(
@@ -1617,6 +1675,7 @@ async function main(): Promise<void> {
 
 export {
   composeReview,
+  triageModelFindings,
   buildReviewPrompt,
   buildUserMessage,
   callReviewModel,
