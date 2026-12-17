@@ -64,8 +64,10 @@ outcomes:
     statement: Google index
     target: "indexed / published article pages >= 80% for pages >= 7 d old"
     target_source: estimate
-    type: unmeasured
-    blocker: "No GSC performance or index-coverage data; only sitemap submit exists. Needs Search Console access (D3)"
+    type: measured
+    measure:
+      adapter: valors-gsc
+      description: "Percent of article URLs (path has /articles/) first seen at least 7 days before as_of whose Google coverage state is indexed (Submitted and indexed, or Indexed, not submitted in sitemap), summed over valors.io and br.valors.io (mx.valors.io skipped by owner decision). Source: kev's daily Search Console index inspection, read via WILCO_GSC_DATA_DIR (wilco PR #1569). Needs the latest index run to be ok and within 2 days of as_of"
     owner_repos: [ArticleMaker, Carticles]
     window_days: 30
 
@@ -196,8 +198,10 @@ outcomes:
     statement: Organic search traffic
     target: "GSC impressions + clicks on article pages"
     target_source: estimate
-    type: unmeasured
-    blocker: "No GSC performance data; only sitemap submit exists. Needs Search Console access (D3)"
+    type: measured
+    measure:
+      adapter: valors-gsc
+      description: "Search Console clicks on article pages (URL path has /articles/) over the last 5 collected days (the days each collector run re-fetches: collect.py REFRESH_DAYS = 5), summed over valors.io and br.valors.io (mx.valors.io skipped by owner decision); impressions in detail. The window ends at the newest collected date (Search Console lags about 3 days). Source: kev's daily search-analytics collector, read via WILCO_GSC_DATA_DIR (wilco PR #1569)"
     owner_repos: [ArticleMaker, Carticles]
     window_days: 30
 
