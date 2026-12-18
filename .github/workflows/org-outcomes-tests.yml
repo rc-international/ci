@@ -19,6 +19,8 @@ on:
       - .github/workflows/dependabot-approve.yml
       - .github/workflows/self-code-review.yml
       - .github/scripts/dependabot-approve.test.ts
+      - .github/workflows/promote-agent-staging.yml
+      - .github/scripts/promote-release-sha.test.ts
       - package.json
       - bun.lock
   workflow_dispatch:
@@ -46,4 +48,4 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Test registry and workflow wiring
-        run: bun test ./.github/scripts/org-outcomes.test.ts ./.github/scripts/code-review-wiring.test.ts ./.github/scripts/dependabot-approve.test.ts
+        run: bun test ./.github/scripts/org-outcomes.test.ts ./.github/scripts/code-review-wiring.test.ts ./.github/scripts/dependabot-approve.test.ts ./.github/scripts/promote-release-sha.test.ts

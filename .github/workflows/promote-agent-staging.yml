@@ -90,6 +90,39 @@ jobs:
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
 
+      # deploy-agent.sh tars the source with --exclude=.git, so a yelo agent checkout has no
+      # .git, and the owner-error emitters (menu, website, forecasting, communications,
+      # valors-vps empty_reply) log no `rel=`. They read a one-line `.release-sha` at the
+      # checkout root. Write it into the source tree BEFORE the primitive tars it: the file
+      # then travels in the same atomic swap as the code it names, a promote replaces the whole
+      # directory (nothing can delete it later), and a rollback restores the old file with the
+      # old code. A post-swap ssh write would come after the reload, so the emitters would
+      # miss it. The file exists only in this runner's checkout; it is never committed.
+      - name: Stamp .release-sha into the agent source
+        env:
+          SOURCE_PATH: ${{ inputs.source_path }}
+        run: |
+          set -euo pipefail
+          DEST="agent-src/${SOURCE_PATH}"
+          if [ ! -d "${DEST}" ]; then
+            echo "::error::source_path is not a directory: ${DEST}" >&2
+            exit 1
+          fi
+          SHA="$(git -C agent-src rev-parse HEAD)"
+          if ! [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::HEAD of agent-src is not a 40-hex sha: '${SHA}'" >&2
+            exit 1
+          fi
+          # Temp file in the same directory, then rename: a reader never sees a partial file.
+          # mktemp makes it 0600; the container user is not root, so make it world-readable
+          # like the rest of the tree.
+          TMP="$(mktemp "${DEST}/.release-sha.XXXXXX")"
+          trap 'rm -f "${TMP}"' EXIT
+          printf '%s\n' "${SHA}" > "${TMP}"
+          chmod 0644 "${TMP}"
+          mv -f "${TMP}" "${DEST}/.release-sha"
+          echo "Stamped ${DEST}/.release-sha = ${SHA}"
+
       - name: Promote agent to staging
         env:
           TARGET_HOST: ${{ inputs.target_host }}
