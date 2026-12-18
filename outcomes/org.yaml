@@ -74,10 +74,12 @@ outcomes:
   - id: o05_engagement_rate
     week: 1
     statement: Engagement rate
-    target: "GA4 engaged sessions / sessions on articles"
+    target: "first-party: article_engaged (≥30 s visible or a click) ÷ article_seen, bots excluded"
     target_source: estimate
-    type: unmeasured
-    blocker: "No GA4 client or property access (D3)"
+    type: measured
+    measure:
+      adapter: www-directory
+      description: "Percent of human article visits that became engaged: article_engaged / article_seen for the UTC day (bots excluded by the logged bot flag; engaged = visible 30 s or a first click or tap). Numerator and denominator stored; a day where engaged exceeds seen (late or lost beacons) is unmeasured, never a capped rate; detail splits per host and per trigger (time, click). Source: the directory journal on the www VPS (module article-engagement, Carticles #299), read over ssh with WILCO_WWW_SSH_TARGET, WILCO_WWW_SSH_PORT, WILCO_WWW_SSH_KEY and WILCO_WWW_KNOWN_HOSTS. No article_seen that day is unmeasured (no article visits). A host without those variables, or a failed read, fails the adapter and is retried"
     owner_repos: [Carticles]
     window_days: 30
 
@@ -110,8 +112,10 @@ outcomes:
     statement: Preview links drive article traffic
     target: "UTM-tagged preview -> article clicks"
     target_source: estimate
-    type: unmeasured
-    blocker: "No UTM tags on preview links found in any repo, so there is no click series to read"
+    type: measured
+    measure:
+      adapter: www-directory
+      description: "Preview call-to-action clicks for the UTC day: preview_cta_click lines of module draft-preview in the directory journal on the www VPS (bots excluded by the logged bot flag; showcase, demo and seed invites excluded by matching the art- id to the invite DB on yelo, read-only). numerator = clicks, denominator = human preview views; preview_view and preview_engaged counts, per-article counts and every exclusion are in detail. A day with no draft-preview event at all is unmeasured, not 0. Needs WILCO_WWW_SSH_TARGET, WILCO_WWW_SSH_PORT, WILCO_WWW_SSH_KEY, WILCO_WWW_KNOWN_HOSTS; an unreachable journal or invite DB fails the adapter and is retried"
     owner_repos: [valors-invite, Carticles]
     window_days: 30
 
